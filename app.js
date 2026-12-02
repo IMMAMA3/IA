@@ -1,4 +1,4 @@
-import { createExam, normalizeAnswer, isAnswerCorrect } from "./generators.js?v=20261127q";
+import { createExam, normalizeAnswer, isAnswerCorrect } from "./generators.js?v=20261127v";
 import {
   getActiveCodes,
   createStudentCodes,
@@ -35,7 +35,7 @@ import {
   askGeminiJson,
   generateAiQuestions,
   gradeAnswersWithAi,
-} from "./storage.js?v=20261127q";
+} from "./storage.js?v=20261127v";
 
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => Array.from(document.querySelectorAll(selector));
@@ -183,7 +183,7 @@ function bindProfileDashboard() {
       if (!cfg.enabled || !cfg.apiKey) throw new Error("ИИ не подключён. Попросите учителя добавить ключ Gemini в панели.");
       const topic = String($("#ai-practice-topic")?.value || "").trim();
       const questions = await generateAiQuestions({
-        title: topic ? `Тренировка: ${topic}` : "Тренировка ОГЭ по информатике",
+        title: topic ? `ОГЭ: ${topic}` : "Вариант ОГЭ по информатике",
         count: 8,
         topic,
       });
@@ -956,7 +956,7 @@ async function renderTeacher() {
             </div>
             <div class="form-group">
               <label for="new-teacher-password">Пароль</label>
-              <input id="new-teacher-password" class="task-answer-input" style="max-width:100%" placeholder="Пароль учителя" autocomplete="new-password">
+              <input id="new-teacher-password" type="text" class="task-answer-input" style="max-width:100%;-webkit-text-security:disc" placeholder="Пароль учителя" autocomplete="off" spellcheck="false" autocapitalize="off" data-lpignore="true" data-1p-ignore="true" name="teacher_new_secret">
             </div>
             <div class="sidebar-actions">
               <button class="button button-primary" type="button" id="btn-create-teacher">Добавить учителя</button>
@@ -1071,7 +1071,7 @@ async function renderTeacher() {
             </div>
             <div class="form-group">
               <label for="ai-api-key">API ключ Gemini</label>
-              <input id="ai-api-key" type="password" class="task-answer-input" style="max-width:100%" placeholder="AIza..." autocomplete="off">
+              <input id="ai-api-key" type="text" class="task-answer-input" style="max-width:100%;-webkit-text-security:disc" placeholder="AIza..." autocomplete="off" spellcheck="false" autocapitalize="off" data-lpignore="true" data-1p-ignore="true" name="gemini_api_token">
             </div>
             <label class="check-row"><input type="checkbox" id="ai-enabled"> <span>Включить ИИ</span></label>
             <div class="sidebar-actions" style="gap:8px;display:flex;flex-wrap:wrap">
@@ -1356,7 +1356,7 @@ async function renderTeacher() {
     try {
       const title = $("#test-title-input")?.value?.trim() || selectedCustomTest.title;
       const count = Math.min(15, Math.max(5, selectedCustomTest.questions.length || 5));
-      const questions = await generateAiQuestions({ title, count });
+      const questions = await generateAiQuestions({ title: `ОГЭ: ${title}`, count, topic: title });
       await saveCustomTest({ ...selectedCustomTest, title, questions });
       if (note) note.textContent = "Вопросы сгенерированы ИИ.";
       await renderTeacher();
