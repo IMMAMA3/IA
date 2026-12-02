@@ -1,4 +1,4 @@
-import { createExam, normalizeAnswer, isAnswerCorrect } from "./generators.js?v=20261127l";
+import { createExam, normalizeAnswer, isAnswerCorrect } from "./generators.js?v=20261127m";
 import {
   getActiveCodes,
   createStudentCodes,
@@ -25,7 +25,14 @@ import {
   getProfileHistory,
   getEvents,
   createEvent,
-} from "./storage.js?v=20261127l";
+  getCustomTests,
+  saveCustomTest,
+  deleteCustomTest,
+  makeTestCode,
+  getAiConfig,
+  saveAiConfig,
+  askGemini,
+} from "./storage.js?v=20261127m";
 
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => Array.from(document.querySelectorAll(selector));
@@ -66,7 +73,7 @@ function clearModal() {
   $("#modal-root").innerHTML = "";
 }
 
-// ---------------- ТЕМА ОФОРМЛЕНИЯ (DARK / LIGHT) ----------------
+// ---------------- Тема ----------------
 
 function applyTheme(theme) {
   document.documentElement.setAttribute("data-theme", theme);
@@ -88,7 +95,7 @@ function initTheme() {
   }
 }
 
-// ---------------- ИНИЦИАЛИЗАЦИЯ ----------------
+// ---------------- Инициализация ----------------
 
 async function initialize() {
   initTheme();
@@ -119,7 +126,7 @@ async function initialize() {
     if (saved) {
       session = saved;
       currentIndex = Math.max(0, Math.min(saved.lastIndex || 0, saved.questions.length - 1));
-      if (Date.now() - saved.startedAt >= 30 * 60 * 1000) {
+      if (saved.mode === "event" && Date.now() - saved.startedAt >= 30 * 60 * 1000) {
         await finishExam("Время истекло");
         return;
       }
@@ -131,7 +138,7 @@ async function initialize() {
 }
 
 
-// ---------------- ВХОД УЧЕНИКА (ТОЛЬКО ID) ----------------
+// ---------------- Вход ученика ----------------
 
 function bindProfileDashboard() {
   $("#profile-logout")?.addEventListener("click", () => {
@@ -164,7 +171,7 @@ function bindProfileDashboard() {
     btn.disabled = true;
     try {
       const eventCode = String($("#profile-event-code").value || "").trim().toUpperCase();
-      if (!/^EVT-\d{6}$/.test(eventCode)) throw new Error("Введите корректный ID события (EVT-123456).");
+      if (!/^(EVT|TST)-\d{6}$/.test(eventCode)) throw new Error("Введите корректный ID события/теста (EVT-123456 или TST-123456).");
       const created = await startExam({ code: studentProfile.code, questions: createExam(), eventCode, profile: studentProfile });
       session = created;
       currentIndex = 0;
@@ -205,14 +212,14 @@ async function renderProfileHistory() {
   const box = $("#profile-history");
   if (!box) return;
   if (!studentProfile?.code) {
-    box.innerHTML = `<div class="empty-note">Создайте профиль или войдите, чтобы видеть историю.</div>`;
+    box.innerHTML = `<div class="empty-note">Войдите в профиль, чтобы видеть историю.</div>`;
     return;
   }
-  box.innerHTML = `<div class="empty-note">Загружаем историю…</div>`;
+  box.innerHTML = `<div class="empty-note">Загрузка истории...</div>`;
   try {
     const history = await getProfileHistory(studentProfile.code);
     if (!history.length) {
-      box.innerHTML = `<div class="empty-note">Пока нет завершённых попыток.</div>`;
+      box.innerHTML = `<div class="empty-note">Попыток пока нет.</div>`;
       return;
     }
     box.innerHTML = history.slice(0, 8).map((r) => `
@@ -251,7 +258,7 @@ $("#login-form").addEventListener("submit", async (event) => {
   }
 });
 
-// ---------------- ЭКРАН ЭКЗАМЕНА ----------------
+// ---------------- Экзамен ----------------
 
 function activateExam() {
   examFinished = false;
@@ -261,8 +268,8 @@ function activateExam() {
     document.addEventListener("contextmenu", blockContextMenu);
   }
   renderExam();
-  updateTimer();
   clearInterval(timerHandle);
+  updateTimer();
   timerHandle = setInterval(updateTimer, 1000);
 }
 
@@ -287,7 +294,7 @@ function renderExam() {
 
   const inputType = question.answerType === "number" ? "number" : "text";
   const modeLabel = session.mode === "event"
-    ? `Событие: ${escapeHtml(session.eventTitle || session.eventCode || "")}`
+    ? `${String(session.eventCode||"").startsWith("TST-") ? "Тест" : "Событие"}: ${escapeHtml(session.eventTitle || session.eventCode || "")}`
     : "Тренировка";
 
   root.innerHTML = `
@@ -299,9 +306,9 @@ function renderExam() {
           <span>${modeLabel} · ID: ${escapeHtml(session.code)}</span>
         </div>
       </div>
-      <div id="timer" class="timer-box" aria-live="polite">
+      <div id="timer" class="timer-box ${session.mode === "event" ? "" : "timer-practice"}" aria-live="polite">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
-        <span class="timer-value">30:00</span>
+        <span class="timer-value">${session.mode === "event" ? "30:00" : "00:00"}</span>
       </div>
     </div>
 
@@ -319,7 +326,7 @@ function renderExam() {
       <article class="card task-content-card">
         <div class="task-eyebrow">
           <span class="task-pill">Задание ${question.number}</span>
-          <span class="task-points">1 первичный балл</span>
+          <span class="task-points">1 балл</span>
         </div>
         <h2 class="task-title">${escapeHtml(question.title)}</h2>
         <div class="task-prompt">${question.prompt}</div>
@@ -360,7 +367,7 @@ function renderExam() {
         </div>
       </div>
       <button class="button button-danger" type="button" id="finish-exam">
-        <span>Завершить и отправить</span>
+        <span>Завершить тест</span>
       </button>
     </div>
   `;
@@ -426,18 +433,35 @@ async function moveTo(index) {
 
 function updateTimer() {
   if (!session || examFinished) return;
+  const timer = $("#timer");
+  if (session.mode !== "event") {
+    if (timer) {
+      const elapsed = Math.max(0, Date.now() - session.startedAt);
+      const minutes = Math.floor(elapsed / 60000);
+      const seconds = Math.floor((elapsed % 60000) / 1000);
+      const formatted = `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+      const valueEl = timer.querySelector(".timer-value");
+      if (valueEl) valueEl.textContent = formatted;
+      else timer.textContent = formatted;
+      timer.classList.remove("urgent");
+    }
+    return;
+  }
   const remaining = Math.max(0, 30 * 60 * 1000 - (Date.now() - session.startedAt));
   const minutes = Math.floor(remaining / 60000);
   const seconds = Math.floor((remaining % 60000) / 1000);
   const formatted = `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
-  const timer = $("#timer");
   if (timer) {
     const valueEl = timer.querySelector(".timer-value");
     if (valueEl) valueEl.textContent = formatted;
     else timer.textContent = formatted;
     timer.classList.toggle("urgent", remaining <= 5 * 60 * 1000);
   }
-  if (remaining <= 0) finishExam("Время истекло");
+  if (remaining <= 0) {
+    clearInterval(timerHandle);
+    timerHandle = null;
+    finishExam("Время истекло");
+  }
 }
 
 function confirmFinish() {
@@ -445,13 +469,14 @@ function confirmFinish() {
     String(session.answers[item.number] ?? "").trim()
   ).length;
   const unanswered = session.questions.length - answeredCount;
+  const totalQ = session.questions.length;
 
   modal(`
-    <h2>Завершить тестирование?</h2>
-    <p>${unanswered > 0 ? `Вы не ответили на <b>${unanswered}</b> из 8 заданий.` : "Все 8 заданий заполнены."} После отправки изменить ответы будет невозможно.</p>
+    <h2>Завершить тест?</h2>
+    <p>${unanswered > 0 ? `Без ответа: <b>${unanswered}</b> из ${totalQ}.` : `Все задания заполнены (${totalQ}).`} После отправки изменить ответы нельзя.</p>
     <div class="modal-actions">
       <button class="button button-ghost" type="button" id="cancel-modal">Вернуться</button>
-      <button class="button button-primary" type="button" id="confirm-finish">Отправить работу</button>
+      <button class="button button-primary" type="button" id="confirm-finish">Отправить</button>
     </div>
   `);
   $("#cancel-modal").addEventListener("click", clearModal);
@@ -461,7 +486,7 @@ function confirmFinish() {
   });
 }
 
-// ---------------- ЗАВЕРШЕНИЕ ЭКЗАМЕНА ----------------
+// ---------------- Завершение ----------------
 
 async function finishExam(status) {
   if (!session || examFinished) return;
@@ -516,12 +541,14 @@ function formatDuration(seconds) {
 
 function showResult(result) {
   showView("result-view");
+  const totalQ = (result.answers || []).length || 8;
+  const pct = totalQ ? result.score / totalQ : 0;
   const grade =
-    result.score >= 7 ? "Отлично (оценка 5)" :
-    result.score >= 5 ? "Хорошо (оценка 4)" :
-    result.score >= 3 ? "Удовлетворительно (оценка 3)" :
-    "Требуется повторение (оценка 2)";
-  const gradeTone = result.score >= 5 ? "success" : result.score >= 3 ? "warn" : "danger";
+    pct >= 0.85 ? "Отлично" :
+    pct >= 0.65 ? "Хорошо" :
+    pct >= 0.45 ? "Удовлетворительно" :
+    "Нужно повторить";
+  const gradeTone = pct >= 0.65 ? "success" : pct >= 0.45 ? "warn" : "danger";
 
   $("#result-view").innerHTML = `
     <div class="card result-card">
@@ -536,7 +563,7 @@ function showResult(result) {
       </div>
 
       <div class="result-score-banner">
-        <div class="result-big-number">${result.score}<small> / 8</small></div>
+        <div class="result-big-number">${result.score}<small> / ${totalQ}</small></div>
         <div class="result-grade" data-tone="${gradeTone}">${grade}</div>
       </div>
 
@@ -575,7 +602,7 @@ function showResult(result) {
       <div class="result-actions">
         <button class="button button-ghost" type="button" id="to-login-btn">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h18"/><path d="M9 6 3 12l6 6"/></svg>
-          <span>Вернуться на главную</span>
+          <span>На главную</span>
         </button>
       </div>
     </div>
@@ -586,7 +613,7 @@ function showResult(result) {
   });
 }
 
-// ---------------- АНТИЧИТ (УХОД С ВКЛАДКИ) ----------------
+// ---------------- Античит ----------------
 
 function registerDeparture() {
   if (!session || examFinished || awayActive) return;
@@ -613,7 +640,7 @@ async function handleDeparture() {
         </div>
       </div>
       <div class="modal-actions">
-        <button class="button button-primary" type="button" id="close-forced">Понятно</button>
+        <button class="button button-primary" type="button" id="close-forced">ОК</button>
       </div>
     `);
     $("#close-forced").addEventListener("click", clearModal);
@@ -629,7 +656,7 @@ async function handleDeparture() {
         <p class="warning-eyebrow">Нарушение ${count} из 3</p>
         <h2 id="warning-title">Не покидайте страницу экзамена</h2>
         <p>Зафиксировано переключение окна. При 3-м нарушении тест завершится автоматически без возможности продолжения.</p>
-        <button class="button button-primary" type="button" id="return-exam">Вернуться к выполнению</button>
+        <button class="button button-primary" type="button" id="return-exam">Вернуться к тесту</button>
       </div>
     </div>
   `;
@@ -654,7 +681,7 @@ window.addEventListener("focus", () => {
   awayActive = false;
 });
 
-// ---------------- ПАНЕЛЬ УЧИТЕЛЯ (ДАШБОРД + СТАТИСТИКА) ----------------
+// ---------------- Панель учителя ----------------
 
 $("#teacher-open").addEventListener("click", async () => {
   if (session && !examFinished) return;
@@ -705,6 +732,16 @@ $("#teacher-open").addEventListener("click", async () => {
   $("#staff-login").addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); });
 });
 
+
+function collectTestQuestionsFromDom() {
+  return Array.from(document.querySelectorAll(".test-q-row")).map((row, i) => ({
+    number: i + 1,
+    title: row.querySelector(".test-q-title")?.value?.trim() || `Вопрос ${i + 1}`,
+    prompt: row.querySelector(".test-q-prompt")?.value?.trim() || "",
+    answer: row.querySelector(".test-q-answer")?.value?.trim() || "",
+    answerType: row.querySelector(".test-q-type")?.value === "number" ? "number" : "text",
+  }));
+}
 async function renderTeacher() {
   try {
   staffActor = getStaffSession();
@@ -713,16 +750,17 @@ async function renderTeacher() {
     return;
   }
   showView("teacher-view");
-  const events = await getEvents();
-  const selectedEventCode = window.__selectedEventCode || (events[0]?.code || "");
+  const [events, customTests] = await Promise.all([getEvents(), getCustomTests()]);
+  const selectedEventCode = window.__selectedEventCode || (events[0]?.code || customTests[0]?.code || "");
   window.__selectedEventCode = selectedEventCode;
   const [allCodes, results, teachers] = await Promise.all([
     getActiveCodes(selectedEventCode),
     getResults(selectedEventCode),
     staffActor.role === "admin" ? getTeachers() : Promise.resolve([]),
   ]);
+  const selectedCustomTest = customTests.find((t) => t.code === selectedEventCode) || null;
   const activeCodes = allCodes.filter((c) => !c.used);
-  const selectedEvent = events.find((e) => e.code === selectedEventCode) || null;
+  const selectedEvent = events.find((e) => e.code === selectedEventCode) || customTests.find((t) => t.code === selectedEventCode) || null;
   const filteredResults = results;
   const sortedResults = [...filteredResults].sort((a, b) => new Date(b.finishedAt) - new Date(a.finishedAt));
 
@@ -731,23 +769,22 @@ async function renderTeacher() {
   const avgScore = totalCompleted
     ? (sortedResults.reduce((acc, r) => acc + (Number(r.score) || 0), 0) / totalCompleted).toFixed(1)
     : 0;
-  const maxScore = totalCompleted ? Math.max(...sortedResults.map((r) => r.score || 0)) : 0;
+  const maxScore = totalCompleted ? Math.max(...sortedResults.map((r) => Number(r.score) || 0)) : 0;
+  const maxPossible = sortedResults.reduce((m, r) => Math.max(m, (r.answers || []).length, 0), 0) || 8;
   const totalTabSwitches = sortedResults.reduce((acc, r) => acc + (r.tabSwitches || 0), 0);
 
-  // Статистика успешности по каждому заданию (1, 2, 3, 4, 6, 7, 8, 10)
-  const taskNumbers = [1, 2, 3, 4, 6, 7, 8, 10];
-  const taskStats = taskNumbers.map((num) => {
+  // Статистика успешности по вопросам
+  const maxQ = sortedResults.reduce((m, r) => Math.max(m, (r.answers || []).length, 0), 0);
+  const taskStats = Array.from({ length: maxQ }, (_, i) => {
+    const num = i + 1;
     if (!totalCompleted) return { num, correctPct: 0, count: 0 };
     let correctCount = 0;
+    let total = 0;
     sortedResults.forEach((res) => {
-      const task = res.answers?.find((a) => a.number === num);
-      if (task && task.correct) correctCount += 1;
+      const task = (res.answers || [])[i];
+      if (task) { total += 1; if (task.correct) correctCount += 1; }
     });
-    return {
-      num,
-      correctPct: Math.round((correctCount / totalCompleted) * 100),
-      count: correctCount,
-    };
+    return { num, correctPct: total ? Math.round((correctCount / total) * 100) : 0, count: correctCount };
   });
 
   $("#teacher-view").innerHTML = `
@@ -756,7 +793,7 @@ async function renderTeacher() {
         <div class="teacher-header-text">
           <p class="card-eyebrow">${staffActor.role === "admin" ? "Администратор" : "Учитель"}</p>
           <h1>${staffActor.role === "admin" ? "Панель администратора" : "Панель учителя"}</h1>
-          <p class="panel-subtitle">${escapeHtml(staffActor.name)} · управление доступом, аналитика и результаты ОГЭ.</p>
+          <p class="panel-subtitle">${escapeHtml(staffActor.name)} · управление тестами, событиями и результатами.</p>
         </div>
         <div class="teacher-header-actions">
           <button class="button button-ghost" type="button" id="teacher-logout">Выйти</button>
@@ -780,14 +817,14 @@ async function renderTeacher() {
             <span class="analytic-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="m7 16 4-4 3 3 5-7"/></svg></span>
             <span>Средний балл</span>
           </div>
-          <div class="analytic-number">${avgScore}<small class="analytic-suffix"> / 8</small></div>
+          <div class="analytic-number">${avgScore}<small class="analytic-suffix"> / ${maxPossible}</small></div>
         </article>
         <article class="analytic-card">
           <div class="analytic-card-head">
             <span class="analytic-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 2 3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg></span>
             <span>Максимальный балл</span>
           </div>
-          <div class="analytic-number">${maxScore}<small class="analytic-suffix"> / 8</small></div>
+          <div class="analytic-number">${maxScore}<small class="analytic-suffix"> / ${maxPossible}</small></div>
         </article>
         <article class="analytic-card">
           <div class="analytic-card-head">
@@ -800,35 +837,31 @@ async function renderTeacher() {
 
       
 
-      <section class="task-stats-panel" aria-label="Успешность по заданиям">
+      ${taskStats.length ? `<section class="task-stats-panel" aria-label="Успешность по вопросам">
         <div class="panel-head">
           <div>
-            <h3 class="panel-title">Успешность по заданиям</h3>
-            <p class="panel-subtitle">Процент правильных ответов по каждому номеру первой части.</p>
+            <h3 class="panel-title">Успешность по вопросам</h3>
+            <p class="panel-subtitle">Процент правильных ответов по каждому вопросу.</p>
           </div>
         </div>
         <div class="task-bars-grid">
-          ${taskStats
-      .map(
-        (t) => `
+          ${taskStats.map((t) => `
             <div class="task-bar-col">
               <div class="task-bar-track" aria-hidden="true">
                 <div class="task-bar-fill" style="height: ${Math.max(6, t.correctPct)}%"></div>
               </div>
               <span class="task-bar-label">№${t.num}</span>
               <span class="task-bar-pct">${t.correctPct}%</span>
-            </div>`
-      )
-      .join("")}
+            </div>`).join("")}
         </div>
-      </section>
+      </section>` : ""}
 
       <div class="teacher-main-grid">
         <div class="teacher-sidebar">
           <div class="card">
             <div class="card-block-head">
               <h2>Профили учеников</h2>
-              <p class="panel-subtitle">Только администратор/учитель создаёт профили для тренировки. Выдайте ученику 6-значный ID.</p>
+              <p class="panel-subtitle">Создайте профиль ученика и выдайте 6-значный ID.</p>
             </div>
             <div class="form-group">
               <label for="new-profile-name">Имя и фамилия</label>
@@ -846,23 +879,26 @@ async function renderTeacher() {
 
           <div class="card">
             <div class="card-block-head">
-              <h2>События</h2>
-              <p class="panel-subtitle">Создайте событие, раздайте его ID и 6-значные ID учеников. Статистика и античит работают внутри события.</p>
+              <h2>Событие / Тест</h2>
+              <p class="panel-subtitle">Создайте событие или собственный тест (5–15 вопросов).</p>
             </div>
             <div class="form-group">
-              <label for="event-title">Название события</label>
-              <input id="event-title" class="task-answer-input" style="max-width:100%" placeholder="Пробник 9А, март">
+              <label for="event-title">Название</label>
+              <input id="event-title" class="task-answer-input" style="max-width:100%" placeholder="Пробник 9А">
             </div>
-            <div class="sidebar-actions">
+            <div class="sidebar-actions" style="gap:8px;display:flex;flex-wrap:wrap">
               <button class="button button-primary" type="button" id="btn-create-event">Создать событие</button>
+              <button class="button button-ghost" type="button" id="btn-create-test">Создать тест</button>
             </div>
             <div class="form-group" style="margin-top:12px">
-              <label for="event-select">Активное событие</label>
+              <label for="event-select">Активное событие/тест</label>
               <select id="event-select" class="task-answer-input" style="max-width:100%">
-                ${events.length ? events.map((e) => `<option value="${escapeHtml(e.code)}" ${e.code===selectedEventCode?"selected":""}>${escapeHtml(e.title)} (${escapeHtml(e.code)})</option>`).join("") : `<option value="">Нет событий</option>`}
+                ${[...events.map(e=>({...e,_type:'event'})), ...customTests.map(t=>({...t,_type:'test'}))].length
+                  ? [...events.map(e=>({code:e.code,label:`[Событие] ${e.title} (${e.code})`})), ...customTests.map(t=>({code:t.code,label:`[Тест] ${t.title} (${t.code})`}))].map(o=>`<option value="${escapeHtml(o.code)}" ${o.code===selectedEventCode?"selected":""}>${escapeHtml(o.label)}</option>`).join("")
+                  : `<option value="">Нет событий/тестов</option>`}
               </select>
             </div>
-            ${selectedEvent ? `<p class="form-note">ID события: <b>${escapeHtml(selectedEvent.code)}</b></p>` : `<p class="form-note">Сначала создайте событие.</p>`}
+            ${selectedCustomTest ? `<p class="form-note">ID теста: <b>${escapeHtml(selectedCustomTest.code)}</b> · Вопросов: ${selectedCustomTest.questions.length}</p>` : selectedEvent ? `<p class="form-note">ID события: <b>${escapeHtml(selectedEvent.code)}</b></p>` : `<p class="form-note">Создайте событие или тест.</p>`}
           </div>
 
           ${staffActor.role === "admin" ? `
@@ -872,8 +908,8 @@ async function renderTeacher() {
               <p class="panel-subtitle">Назначьте учителей: они смогут входить по своему логину и паролю.</p>
             </div>
             <div class="form-group">
-              <label for="new-teacher-name">Рмя учителя</label>
-              <input id="new-teacher-name" class="task-answer-input" style="max-width:100%" placeholder="Рванова М.А.">
+              <label for="new-teacher-name">Имя учителя</label>
+              <input id="new-teacher-name" class="task-answer-input" style="max-width:100%" placeholder="Иванова М.А.">
             </div>
             <div class="form-group">
               <label for="new-teacher-login">Логин</label>
@@ -902,8 +938,8 @@ async function renderTeacher() {
 
                     <div class="card">
             <div class="card-block-head">
-              <h2>ID учеников для события</h2>
-              <p class="panel-subtitle">6-значные коды. Создавайте их внутри выбранного события.</p>
+              <h2>ID учеников</h2>
+              <p class="panel-subtitle">Создайте 6-значные ID для выбранного события/теста.</p>
             </div>
 
             <div class="form-group">
@@ -912,12 +948,12 @@ async function renderTeacher() {
             </div>
             <div class="form-group">
               <label for="students-names">Список учеников</label>
-              <textarea id="students-names" class="student-input-textarea" placeholder="Рванов Р.&#10;Петрова А.&#10;Сидоров Д."></textarea>
+              <textarea id="students-names" class="student-input-textarea" placeholder="Иванов И.&#10;Петрова А.&#10;Сидоров Д."></textarea>
             </div>
             <div class="sidebar-actions">
               <button class="button button-primary" type="button" id="btn-create-named-codes" ${selectedEvent ? "" : "disabled"}>
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
-                <span>Создать 6-значные ID</span>
+                <span>Создать ID</span>
               </button>
             </div>
 
@@ -926,7 +962,7 @@ async function renderTeacher() {
                 <span class="sidebar-section-title">Активные ID <span class="count-chip">${activeCodes.length}</span></span>
                 <button class="button button-ghost button-compact" type="button" id="copy-active-codes">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                  <span>Скопировать</span>
+                  <span>Копировать</span>
                 </button>
               </div>
               <div class="active-codes-list">
@@ -949,9 +985,60 @@ async function renderTeacher() {
             <div class="sidebar-section sidebar-section-danger">
               <button class="button button-danger button-wide" type="button" id="clear-local-btn">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-                <span>Очистить локальные данные</span>
+                <span>Очистить данные</span>
               </button>
             </div>` : ""}
+          </div>
+
+          <div class="card" id="custom-test-builder">
+            <div class="card-block-head">
+              <h2>Конструктор теста</h2>
+              <p class="panel-subtitle">5–15 вопросов. Заполните и сохраните выбранный тест.</p>
+            </div>
+            ${selectedCustomTest ? `
+              <div class="form-group">
+                <label for="test-title-input">Название теста</label>
+                <input id="test-title-input" class="task-answer-input" style="max-width:100%" value="${escapeHtml(selectedCustomTest.title)}">
+              </div>
+              <div id="test-questions-list" class="test-questions-list">
+                ${selectedCustomTest.questions.map((q, idx) => `
+                  <div class="test-q-row" data-qidx="${idx}">
+                    <div class="test-q-head"><b>Вопрос ${idx + 1}</b><button class="button button-ghost button-compact" type="button" data-remove-q="${idx}">Удалить</button></div>
+                    <input class="task-answer-input test-q-title" style="max-width:100%;margin-bottom:8px" placeholder="Заголовок (необязательно)" value="${escapeHtml(q.title || "")}">
+                    <textarea class="student-input-textarea test-q-prompt" style="min-height:70px;margin-bottom:8px" placeholder="Текст вопроса">${escapeHtml(q.prompt || "")}</textarea>
+                    <div style="display:grid;grid-template-columns:1fr 140px;gap:8px">
+                      <input class="task-answer-input test-q-answer" style="max-width:100%" placeholder="Правильный ответ" value="${escapeHtml(q.answer || "")}">
+                      <select class="task-answer-input test-q-type" style="max-width:100%">
+                        <option value="text" ${q.answerType !== "number" ? "selected" : ""}>Текст</option>
+                        <option value="number" ${q.answerType === "number" ? "selected" : ""}>Число</option>
+                      </select>
+                    </div>
+                  </div>`).join("")}
+              </div>
+              <div class="sidebar-actions" style="gap:8px;display:flex;flex-wrap:wrap;margin-top:12px">
+                <button class="button button-ghost" type="button" id="btn-add-question">Добавить вопрос</button>
+                <button class="button button-ghost" type="button" id="btn-ai-generate">Сгенерировать с ИИ</button>
+                <button class="button button-primary" type="button" id="btn-save-test">Сохранить тест</button>
+                <button class="button button-danger" type="button" id="btn-delete-test">Удалить тест</button>
+              </div>
+              <p id="test-save-note" class="form-note"></p>
+            ` : `<p class="form-note">Выберите тест или создайте новый кнопкой «Создать тест».</p>`}
+          </div>
+
+          <div class="card">
+            <div class="card-block-head">
+              <h2>ИИ (Gemini)</h2>
+              <p class="panel-subtitle">Подготовка к подключению Gemini 2.5 Flash. Ключ хранится локально в браузере.</p>
+            </div>
+            <div class="form-group">
+              <label for="ai-api-key">API ключ Gemini</label>
+              <input id="ai-api-key" type="password" class="task-answer-input" style="max-width:100%" placeholder="AIza..." autocomplete="off">
+            </div>
+            <label class="check-row"><input type="checkbox" id="ai-enabled"> <span>Включить ИИ</span></label>
+            <div class="sidebar-actions" style="gap:8px;display:flex;flex-wrap:wrap">
+              <button class="button button-primary" type="button" id="btn-save-ai">Сохранить настройки ИИ</button>
+            </div>
+            <p id="ai-save-note" class="form-note"></p>
           </div>
         </div>
 
@@ -965,7 +1052,7 @@ async function renderTeacher() {
               <div class="results-header-actions">
                 <button class="button button-primary" type="button" id="download-csv-btn">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>
-                  <span>Скачать ведомость (.csv)</span>
+                  <span>Скачать CSV</span>
                 </button>
               </div>
             </div>
@@ -976,7 +1063,7 @@ async function renderTeacher() {
                 <table class="table-results">
                   <thead>
                     <tr>
-                      <th class="col-student">Ученик (Рмя Ф.)</th>
+                      <th class="col-student">Ученик (Имя)</th>
                       <th class="col-class">Класс</th>
                       <th class="col-code">ID</th>
                       <th class="col-event">Событие</th>
@@ -999,7 +1086,7 @@ async function renderTeacher() {
                         <td class="col-event">${res.eventCode ? `<div><b>${escapeHtml(res.eventTitle || "Событие")}</b><div class="muted small">${escapeHtml(res.eventCode)}</div></div>` : '<span class="muted">Тренировка</span>'}</td>
                         <td class="col-date">${escapeHtml(new Date(res.finishedAt).toLocaleString("ru-RU"))}</td>
                         <td class="col-time">${formatDuration(res.durationSeconds)}</td>
-                        <td class="col-score score-cell">${res.score} / 8</td>
+                        <td class="col-score score-cell">${res.score} / ${(res.answers||[]).length || 8}</td>
                         <td class="col-answers answers-cell">
                           ${(res.answers || [])
               .map((a) => `№${a.number}: «${escapeHtml(a.answer || "—")}» ${a.correct ? "✓" : "✗"}`)
@@ -1016,7 +1103,7 @@ async function renderTeacher() {
         .join("")}
                   </tbody>
                 </table>`
-      : '<div class="empty-state">Пока нет результатов по выбранному фильтру.</div>'
+      : '<div class="empty-state">Результатов пока нет.</div>'
     }
             </div>
           </div>
@@ -1089,7 +1176,7 @@ async function renderTeacher() {
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
           </div>
           <div>
-            <h2>Очистить локальные данные?</h2>
+            <h2>Очистить данные?</h2>
             <p>Будут удалены локальные коды, результаты и учителя на этом устройстве. Действие нельзя отменить.</p>
           </div>
         </div>
@@ -1113,7 +1200,7 @@ async function renderTeacher() {
     const rawNames = $("#students-names").value;
     const defaultCls = $("#students-class").value.trim() || "9А";
     const lines = rawNames.split("\n").map((s) => s.trim()).filter(Boolean);
-    if (!selectedEvent) { alert("Сначала создайте или выберите событие."); return; }
+    if (!selectedEvent) { alert("Сначала создайте или выберите событие/тест."); return; }
     if (lines.length === 0) { alert("Введите хотя бы одно имя ученика."); return; }
     try {
       const created = await createStudentCodes(lines, defaultCls, selectedEvent);
@@ -1121,20 +1208,20 @@ async function renderTeacher() {
       await renderTeacher();
       modal(`
         <h2>ID созданы</h2>
-        <p>Событие: <b>${escapeHtml(selectedEvent.title)}</b> (${escapeHtml(selectedEvent.code)})</p>
-        <p>Создано 6-значных ID: <b>${created.length}</b>.</p>
-        <div class="modal-actions"><button class="button button-primary" type="button" id="modal-ok">Отлично</button></div>
+        <p><b>${escapeHtml(selectedEvent.title)}</b> (${escapeHtml(selectedEvent.code)})</p>
+        <p>Создано ID: <b>${created.length}</b>.</p>
+        <div class="modal-actions"><button class="button button-primary" type="button" id="modal-ok">ОК</button></div>
       `);
       $("#modal-ok").addEventListener("click", clearModal);
     } catch (err) {
-      alert(err.message || "Ошибка создания кодов");
+      alert(err.message || "Не удалось создать ID");
     }
   });
 
   $("#copy-active-codes")?.addEventListener("click", async () => {
     const active = activeCodes;
     if (!active.length) {
-      alert("Нет активных кодов.");
+      alert("Нет активных ID.");
       return;
     }
     const text = active
@@ -1143,7 +1230,7 @@ async function renderTeacher() {
 
     try {
       await navigator.clipboard.writeText(text);
-      alert(`Скопировано ${active.length} кодов в буфер обмена!`);
+      alert(`Скопировано: ${active.length}`);
     } catch {
       modal(`
         <div class="modal-header">
@@ -1164,6 +1251,104 @@ async function renderTeacher() {
     }
   });
 
+  // Custom test builder handlers
+  $("#btn-create-test")?.addEventListener("click", async () => {
+    const title = $("#event-title").value.trim() || "Новый тест";
+    try {
+      const code = makeTestCode();
+      const test = await saveCustomTest({
+        code, title, owner: staffActor.name, active: true,
+        questions: Array.from({ length: 5 }, (_, i) => ({ number: i+1, title: `Вопрос ${i+1}`, prompt: "", answer: "", answerType: "text" })),
+      }, { draft: true });
+      window.__selectedEventCode = test.code;
+      await renderTeacher();
+    } catch (err) { alert(err.message || "Не удалось создать тест."); }
+  });
+
+  $("#btn-add-question")?.addEventListener("click", async () => {
+    if (!selectedCustomTest) return;
+    if (selectedCustomTest.questions.length >= 15) { alert("Максимум 15 вопросов."); return; }
+    const q = collectTestQuestionsFromDom();
+    q.push({ number: q.length + 1, title: `Вопрос ${q.length + 1}`, prompt: "", answer: "", answerType: "text" });
+    await saveCustomTest({ ...selectedCustomTest, questions: q, title: $("#test-title-input")?.value?.trim() || selectedCustomTest.title }, { draft: true });
+    await renderTeacher();
+  });
+
+  document.querySelectorAll("[data-remove-q]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (!selectedCustomTest) return;
+      const idx = Number(btn.getAttribute("data-remove-q"));
+      let q = collectTestQuestionsFromDom();
+      if (q.length <= 5) { alert("Минимум 5 вопросов."); return; }
+      q.splice(idx, 1);
+      q = q.map((item, i) => ({ ...item, number: i + 1 }));
+      await saveCustomTest({ ...selectedCustomTest, questions: q, title: $("#test-title-input")?.value?.trim() || selectedCustomTest.title }, { draft: true });
+      await renderTeacher();
+    });
+  });
+
+  $("#btn-save-test")?.addEventListener("click", async () => {
+    if (!selectedCustomTest) return;
+    const note = $("#test-save-note");
+    try {
+      const questions = collectTestQuestionsFromDom();
+      const title = $("#test-title-input")?.value?.trim() || selectedCustomTest.title;
+      if (questions.some((q) => !q.prompt.trim() || !q.answer.trim())) throw new Error("Заполните текст и ответ для каждого вопроса.");
+      await saveCustomTest({ ...selectedCustomTest, title, questions });
+      if (note) note.textContent = "Тест сохранён.";
+      await renderTeacher();
+    } catch (err) { if (note) note.textContent = err.message || "Ошибка сохранения."; else alert(err.message); }
+  });
+
+  $("#btn-delete-test")?.addEventListener("click", async () => {
+    if (!selectedCustomTest) return;
+    if (!confirm("Удалить этот тест?")) return;
+    await deleteCustomTest(selectedCustomTest.code);
+    window.__selectedEventCode = "";
+    await renderTeacher();
+  });
+
+  $("#btn-ai-generate")?.addEventListener("click", async () => {
+    if (!selectedCustomTest) return;
+    const note = $("#test-save-note");
+    try {
+      const title = $("#test-title-input")?.value?.trim() || selectedCustomTest.title;
+      const count = Math.min(15, Math.max(5, selectedCustomTest.questions.length || 5));
+      if (note) note.textContent = "ИИ генерирует вопросы...";
+      const raw = await askGemini(
+        `Создай ${count} вопросов для теста по информатике на тему "${title}". Верни ТОЛЬКО JSON-массив объектов: [{"title":"...","prompt":"...","answer":"...","answerType":"text|number"}]. Без markdown.`,
+        { system: "Ты помощник учителя. Отвечай только валидным JSON." }
+      );
+      const jsonText = raw.replace(/```json|```/g, "").trim();
+      const arr = JSON.parse(jsonText);
+      if (!Array.isArray(arr) || !arr.length) throw new Error("ИИ вернул неверный формат.");
+      const questions = arr.slice(0, 15).map((q, i) => ({
+        number: i + 1,
+        title: String(q.title || `Вопрос ${i + 1}`).slice(0, 200),
+        prompt: String(q.prompt || "").trim(),
+        answer: String(q.answer ?? "").trim(),
+        answerType: q.answerType === "number" ? "number" : "text",
+      })).filter((q) => q.prompt && q.answer);
+      if (questions.length < 5) throw new Error("ИИ сгенерировал мало валидных вопросов.");
+      await saveCustomTest({ ...selectedCustomTest, title, questions });
+      if (note) note.textContent = "Вопросы сгенерированы ИИ. Проверьте и сохраните при необходимости.";
+      await renderTeacher();
+    } catch (err) {
+      if (note) note.textContent = err.message || "Ошибка ИИ.";
+    }
+  });
+
+  // AI config
+  const aiCfg = getAiConfig();
+  const aiKey = $("#ai-api-key");
+  const aiEnabled = $("#ai-enabled");
+  if (aiKey) aiKey.value = aiCfg.apiKey || "";
+  if (aiEnabled) aiEnabled.checked = !!aiCfg.enabled;
+  $("#btn-save-ai")?.addEventListener("click", () => {
+    saveAiConfig({ apiKey: $("#ai-api-key")?.value?.trim() || "", enabled: !!$("#ai-enabled")?.checked });
+    const n = $("#ai-save-note"); if (n) n.textContent = "Настройки ИИ сохранены.";
+  });
+
   $("#download-csv-btn")?.addEventListener("click", () => downloadCsv(sortedResults));
   } catch (err) {
     console.error("renderTeacher error", err);
@@ -1177,20 +1362,21 @@ function csvCell(value) {
 }
 
 function downloadCsv(results) {
-  const answerColumns = [1, 2, 3, 4, 6, 7, 8, 10];
+  const maxQ = results.reduce((m, r) => Math.max(m, (r.answers || []).length, 0), 0) || 8;
+  const answerColumns = Array.from({ length: maxQ }, (_, i) => i + 1);
   const header = [
-    "Рмя Ф.",
+    "Имя",
     "Класс",
     "ID",
-    "Событие",
+    "Событие/Тест",
     "Режим",
     "Дата начала",
     "Дата завершения",
-    "Затраченное время",
+    "Время",
     "Баллы",
-    ...answerColumns.map((n) => `Задание ${n}`),
-    "Количество выходов",
-    "Статус завершения",
+    ...answerColumns.map((n) => `Вопрос ${n}`),
+    "Выходы",
+    "Статус",
   ];
 
   const lines = [
@@ -1202,6 +1388,7 @@ function downloadCsv(results) {
           `${item.answer || ""}${item.correct ? " (верно)" : " (неверно)"}`,
         ])
       );
+      const total = (res.answers || []).length || 8;
       return [
         res.studentName || res.fullName || "",
         res.className || "",
@@ -1211,8 +1398,11 @@ function downloadCsv(results) {
         new Date(res.startedAt).toLocaleString("ru-RU"),
         new Date(res.finishedAt).toLocaleString("ru-RU"),
         formatDuration(res.durationSeconds),
-        `${res.score}/8`,
-        ...answerColumns.map((n) => answerMap[n] || ""),
+        `${res.score}/${total}`,
+        ...answerColumns.map((n) => {
+          const a = (res.answers || [])[n - 1];
+          return a ? `${a.answer || ""}${a.correct ? " (верно)" : " (неверно)"}` : "";
+        }),
         res.tabSwitches || 0,
         res.status,
       ];

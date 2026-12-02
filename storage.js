@@ -73,6 +73,7 @@ const KEYS = {
   staffSession: "oge.staff.session.v1",
   profile: "oge.profile.v1",
   events: "oge.events.v1",
+  customTests: "oge.custom.tests.v1",
 };
 
 const PROFILE_MARK = "__PROFILE__";
@@ -140,7 +141,7 @@ function isStaffRow(row) {
   return code.startsWith("TCHR-") || cls === "__STAFF__" || cls === "STAFF" || cls === "__TEACHER__";
 }
 function isServiceRow(row) {
-  return isTeacherCodeRecord(row) || isEventRow(row) || isProfileRow(row) || isStaffRow(row);
+  return isTeacherCodeRecord(row) || isEventRow(row) || isProfileRow(row) || isStaffRow(row) || isTestRow(row);
 }
 
 function profileFromRow(row) {
@@ -531,7 +532,7 @@ export async function startExam({ code, questions, eventCode = "", profile = nul
   let accessCode = null;
   let profileCode = "";
 
-  if (isProfileCode(normalizedCode) && !normalizedEvent) {
+  if (isProfileCode(normalizedCode)) {
     const rows = await getCodesRaw(sb);
     const pRow = rows.find((r) => String(r.code || "").toUpperCase() === normalizedCode && isProfileRow(r));
     if (!pRow) throw new Error("Профиль с таким ID не найден.");
@@ -540,9 +541,25 @@ export async function startExam({ code, questions, eventCode = "", profile = nul
     if (suppliedName && p.name.toLowerCase().replace(/\s+/g, " ") !== suppliedName.toLowerCase().replace(/\s+/g, " ")) {
       throw new Error("Имя не совпадает с профилем.");
     }
-    accessCode = { code: p.code, studentName: p.name, className: p.className || "Тренировка", used: false, isProfile: true, eventCode: "", eventTitle: "" };
     profileCode = p.code;
     saveLocalProfile(p);
+    if (normalizedEvent) {
+      // Profile joining an event/test directly
+      let evtTitle = "";
+      let customTest = null;
+      if (normalizedEvent.startsWith("TST-")) {
+        customTest = await findCustomTestByCode(normalizedEvent);
+        if (!customTest) throw new Error("Тест с таким ID не найден.");
+        evtTitle = customTest.title;
+      } else {
+        const event = await findEventByCode(normalizedEvent);
+        if (!event) throw new Error("Событие с таким ID не найдено или неактивно.");
+        evtTitle = event.title;
+      }
+      accessCode = { code: p.code, studentName: p.name, className: p.className || "", used: false, isProfile: true, eventCode: normalizedEvent, eventTitle: evtTitle, customTest };
+    } else {
+      accessCode = { code: p.code, studentName: p.name, className: p.className || "Тренировка", used: false, isProfile: true, eventCode: "", eventTitle: "" };
+    }
   } else {
     if (sb) {
       try {
@@ -580,16 +597,25 @@ export async function startExam({ code, questions, eventCode = "", profile = nul
     if (accessCode.used) throw new Error("Данный ID доступа уже использован.");
 
     if (normalizedEvent) {
-      const event = await findEventByCode(normalizedEvent);
-      if (!event) throw new Error("Событие с таким ID не найдено или неактивно.");
-      if (accessCode.eventCode && accessCode.eventCode !== normalizedEvent) throw new Error("Этот ID привязан к другому событию.");
-      accessCode.eventCode = normalizedEvent;
-      accessCode.eventTitle = event.title;
+      if (normalizedEvent.startsWith("TST-")) {
+        const customTest = await findCustomTestByCode(normalizedEvent);
+        if (!customTest) throw new Error("Тест с таким ID не найден.");
+        accessCode.eventCode = normalizedEvent;
+        accessCode.eventTitle = customTest.title;
+        accessCode.customTest = customTest;
+      } else {
+        const event = await findEventByCode(normalizedEvent);
+        if (!event) throw new Error("Событие с таким ID не найдено или неактивно.");
+        if (accessCode.eventCode && accessCode.eventCode !== normalizedEvent) throw new Error("Этот ID привязан к другому событию.");
+        accessCode.eventCode = normalizedEvent;
+        accessCode.eventTitle = event.title;
+      }
     } else if (accessCode.eventCode) {
       throw new Error("Этот ID нужно вводить через ID события.");
     }
   }
 
+  const resolvedQuestions = (accessCode.customTest?.questions?.length ? accessCode.customTest.questions : questions);
   const session = {
     id: crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`,
     code: normalizedCode,
@@ -601,7 +627,7 @@ export async function startExam({ code, questions, eventCode = "", profile = nul
     mode: accessCode.eventCode ? "event" : "practice",
     startedAt: Date.now(),
     updatedAt: Date.now(),
-    questions,
+    questions: resolvedQuestions,
     answers: {},
     tabSwitches: 0,
     lastIndex: 0,
@@ -961,6 +987,156 @@ export async function clearLocalData() {
   Object.values(KEYS).forEach((key) => {
     if (key !== KEYS.theme) localStorage.removeItem(key);
   });
+  localStorage.removeItem("oge.ai.config.v1");
+}
+
+
+// ---------------- СОБСТВЕННЫЕ ТЕСТЫ УЧИТЕЛЯ ----------------
+
+const TEST_MARK = "__TEST__";
+
+function normalizeCustomTest(record) {
+  const id = String(record?.id || record?.code || makeEventId().replace("EVT-","TST-")).trim().toUpperCase();
+  const questions = Array.isArray(record?.questions) ? record.questions.slice(0, 15).map((q, i) => ({
+    number: i + 1,
+    title: String(q?.title || `Вопрос ${i + 1}`).trim().slice(0, 200),
+    prompt: String(q?.prompt || q?.text || "").trim().slice(0, 5000),
+    answer: String(q?.answer ?? "").trim().slice(0, 500),
+    answerType: q?.answerType === "number" ? "number" : "text",
+  })) : [];
+  return {
+    id,
+    code: String(record?.code || id).trim().toUpperCase(),
+    title: String(record?.title || "Тест").trim().slice(0, 120) || "Тест",
+    owner: String(record?.owner || "").trim().slice(0, 120),
+    createdAt: record?.createdAt || record?.created_at || new Date().toISOString(),
+    active: record?.active !== false,
+    questions,
+  };
+}
+
+function customTestToRow(test) {
+  const t = normalizeCustomTest(test);
+  return {
+    code: t.code,
+    student_name: t.title,
+    class_name: TEST_MARK,
+    used: !t.active,
+    created_at: t.createdAt,
+    used_at: null,
+    session_id: `TEST:${JSON.stringify({ id: t.id, title: t.title, owner: t.owner, createdAt: t.createdAt, active: t.active, questions: t.questions })}`,
+  };
+}
+
+function customTestFromRow(row) {
+  let payload = {};
+  try { payload = JSON.parse(String(row?.session_id || "").replace(/^TEST:/, "") || "{}"); } catch { payload = {}; }
+  return normalizeCustomTest({
+    id: payload.id || row?.code,
+    code: row?.code,
+    title: row?.student_name || payload.title,
+    owner: payload.owner || "",
+    createdAt: row?.created_at || payload.createdAt,
+    active: payload.active !== false && !row?.used,
+    questions: payload.questions || [],
+  });
+}
+
+function isTestRow(row) {
+  return String(row?.class_name || "") === TEST_MARK || String(row?.session_id || "").startsWith("TEST:");
+}
+
+export async function getCustomTests() {
+  const local = readLocal(KEYS.customTests, []).map(normalizeCustomTest).filter((t) => t.code);
+  const sb = await initSupabase();
+  if (!sb) return local.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+  let cloud = [];
+  try {
+    const { data, error } = await sb.from("access_codes").select("*").eq("class_name", TEST_MARK).limit(200);
+    if (!error && Array.isArray(data)) cloud = data.filter(isTestRow).map(customTestFromRow);
+  } catch {}
+  const map = new Map();
+  for (const item of [...cloud, ...local]) map.set(item.code, item);
+  const merged = [...map.values()].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+  writeLocal(KEYS.customTests, merged);
+  return merged;
+}
+
+export async function saveCustomTest(test, { draft = false } = {}) {
+  const normalized = normalizeCustomTest(test);
+  if (normalized.questions.length > 15) throw new Error("Максимум 15 вопросов.");
+  if (!normalized.title.trim()) throw new Error("Введите название теста.");
+  if (!draft) {
+    if (normalized.questions.length < 5) throw new Error("Добавьте минимум 5 вопросов.");
+    if (normalized.questions.some((q) => !q.prompt.trim() || !q.answer.trim())) throw new Error("Заполните текст и ответ для каждого вопроса.");
+  }
+
+  const local = readLocal(KEYS.customTests, []).map(normalizeCustomTest);
+  const idx = local.findIndex((t) => t.code === normalized.code);
+  if (idx >= 0) local[idx] = normalized; else local.unshift(normalized);
+  writeLocal(KEYS.customTests, local);
+
+  const sb = await initSupabase();
+  await upsertCodeRow(sb, customTestToRow(normalized));
+  return normalized;
+}
+
+export async function deleteCustomTest(code) {
+  const normalizedCode = String(code || "").trim().toUpperCase();
+  const local = readLocal(KEYS.customTests, []).filter((t) => String(t.code).toUpperCase() !== normalizedCode);
+  writeLocal(KEYS.customTests, local);
+  const sb = await initSupabase();
+  if (sb) {
+    try { await sb.from("access_codes").delete().eq("code", normalizedCode).eq("class_name", TEST_MARK); } catch {}
+  }
+}
+
+export async function findCustomTestByCode(code) {
+  const normalizedCode = String(code || "").trim().toUpperCase();
+  if (!normalizedCode) return null;
+  const tests = await getCustomTests();
+  return tests.find((t) => t.code === normalizedCode && t.active !== false) || null;
+}
+
+export function makeTestCode() {
+  return `TST-${String(Math.floor(100000 + Math.random() * 900000))}`;
+}
+
+// ---------------- ИИ (Gemini 2.5 Flash) - подготовка ----------------
+
+const AI_CONFIG_KEY = "oge.ai.config.v1";
+
+export function getAiConfig() {
+  return readLocal(AI_CONFIG_KEY, { provider: "gemini", model: "gemini-2.5-flash", apiKey: "", enabled: false });
+}
+
+export function saveAiConfig(config) {
+  const current = getAiConfig();
+  const next = { ...current, ...config, provider: "gemini", model: "gemini-2.5-flash" };
+  writeLocal(AI_CONFIG_KEY, next);
+  return next;
+}
+
+export async function askGemini(prompt, { system = "" } = {}) {
+  const cfg = getAiConfig();
+  if (!cfg.enabled || !cfg.apiKey) {
+    throw new Error("ИИ не подключён. Добавьте API ключ Gemini в настройках учителя.");
+  }
+  const model = cfg.model || "gemini-2.5-flash";
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`;
+  const body = {
+    contents: [{ role: "user", parts: [{ text: system ? `${system}\n\n${prompt}` : prompt }] }],
+    generationConfig: { temperature: 0.4, maxOutputTokens: 1024 },
+  };
+  const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw new Error(`Ошибка Gemini: ${res.status} ${errText.slice(0, 200)}`);
+  }
+  const data = await res.json();
+  const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("").trim();
+  if (!text) throw new Error("Gemini не вернул ответ.");
+  return text;
 }
 
 // ---------------- ТЕМА ОФОРМЛЕНИЯ ----------------

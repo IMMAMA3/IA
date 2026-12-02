@@ -4,13 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f4f7fb">
-  <title>ОГЭ Информатика — Тренажёр первой части</title>
+  <title>ОГЭ Информатика — Тренажёр</title>
   <link rel="icon" href="data:,">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=20261127l">
-  <script type="module" src="app.js?v=20261127l"></script>
+  <link rel="stylesheet" href="style.css?v=20261127m">
+  <script type="module" src="app.js?v=20261127m"></script>
 </head>
 <body>
   <div class="glow-bg" aria-hidden="true">
@@ -32,12 +32,12 @@
           </span>
           <span class="brand-text">
             <span class="brand-title">Информатика</span>
-            <span class="brand-subtitle">Тренажёр ОГЭ · первая часть</span>
+            <span class="brand-subtitle">Тренажёр ОГЭ</span>
           </span>
         </a>
 
         <div class="topbar-right">
-          <span class="badge badge-subtle header-badge">8 заданий · 30 минут</span>
+          <span class="badge badge-subtle header-badge">Тренировка и события</span>
 
           <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Переключить тему оформления" title="Светлая / Ҹмная тема">
             <span class="theme-icon sun-icon" aria-hidden="true">
@@ -65,21 +65,21 @@
           <div class="welcome-content">
             <p class="eyebrow">
               <span class="eyebrow-dot" aria-hidden="true"></span>
-              Экзаменационная станция
+              Подготовка к ОГЭ
             </p>
-            <h1 class="hero-title">Первая часть ОГЭ<br><span class="hero-title-accent">спокойно, честно, точно</span></h1>
+            <h1 class="hero-title">Информатика ОГЭ<br><span class="hero-title-accent">тренируйся и сдавай события</span></h1>
             <p class="lead-text">
-              Персональный вариант из 8 заданий со случайными параметрами. Строгий таймер на 30 минут, автосохранение ответов и контроль переключения вкладок.
+              Входи по ID профиля, тренируйся на вариантах или участвуй в событиях от учителя. Результаты сохраняются в профиле.
             </p>
 
-            <div class="stat-pills" aria-label="Параметры экзамена">
+            <div class="stat-pills" aria-label="Возможности">
               <article class="stat-pill">
                 <div class="stat-pill-icon" aria-hidden="true">
                   <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
                 </div>
                 <div class="stat-pill-content">
-                  <b>30 минут</b>
-                  <span>Строгий таймер</span>
+                  <b>Тренировка</b>
+                  <span>Без ограничений</span>
                 </div>
               </article>
               <article class="stat-pill">
@@ -87,8 +87,8 @@
                   <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L4 14h7l-1 8 10-12h-7z"/></svg>
                 </div>
                 <div class="stat-pill-content">
-                  <b>8 баллов</b>
-                  <span>Мгновенный подсчёт</span>
+                  <b>События</b>
+                  <span>Тесты от учителя</span>
                 </div>
               </article>
               <article class="stat-pill">
@@ -96,8 +96,8 @@
                   <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 5-3 7.5-7 10-4-2.5-7-5-7-10V6l7-3z"/><path d="m9 12 2 2 4-4"/></svg>
                 </div>
                 <div class="stat-pill-content">
-                  <b>Античит</b>
-                  <span>Контроль вкладок</span>
+                  <b>Результаты</b>
+                  <span>История и проверка</span>
                 </div>
               </article>
             </div>
@@ -140,7 +140,7 @@
               <p id="login-error" class="form-error" aria-live="polite"></p>
 
               <button class="button button-primary button-wide" type="submit" id="submit-login">
-                <span>Войти в профиль</span>
+                <span>Войти</span>
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <line x1="5" y1="12" x2="19" y2="12"></line>
                   <polyline points="12 5 19 12 12 19"></polyline>
@@ -161,18 +161,18 @@
               <div class="profile-actions-grid">
                 <div class="profile-action-card">
                   <h4>Тренировка</h4>
-                  <p class="form-note">Случайный вариант без таймера и без античита.</p>
-                  <button class="button button-primary button-wide" type="button" id="start-practice-btn">Начать тренировку</button>
+                  <p class="form-note">Случайный вариант. Без таймера и ограничений.</p>
+                  <button class="button button-primary button-wide" type="button" id="start-practice-btn">Начать</button>
                 </div>
                 <div class="profile-action-card">
-                  <h4>Войти в событие</h4>
-                  <p class="form-note">Введите ID события, выданный учителем.</p>
+                  <h4>Событие или тест</h4>
+                  <p class="form-note">Введите ID события или теста от учителя.</p>
                   <div class="form-group">
-                    <label for="profile-event-code">ID события</label>
-                    <input id="profile-event-code" type="text" class="task-answer-input" style="max-width:100%;text-transform:uppercase" maxlength="10" placeholder="EVT-123456" autocomplete="off">
+                    <label for="profile-event-code">ID события/теста</label>
+                    <input id="profile-event-code" type="text" class="task-answer-input" style="max-width:100%;text-transform:uppercase" maxlength="10" placeholder="EVT-123456 / TST-123456" autocomplete="off">
                   </div>
                   <p id="profile-event-error" class="form-error" aria-live="polite"></p>
-                  <button class="button button-primary button-wide" type="button" id="start-event-btn">Войти в событие</button>
+                  <button class="button button-primary button-wide" type="button" id="start-event-btn">Присоединиться</button>
                 </div>
               </div>
             </div>
@@ -197,7 +197,7 @@
 
       <footer class="site-footer">
         <div class="footer-inner">
-          <span class="footer-copy">ОГЭ 2026 · Информатика и ИКТ · Первая часть</span>
+          <span class="footer-copy">ОГЭ Информатика · Тренажёр</span>
         </div>
       </footer>
   </div>
