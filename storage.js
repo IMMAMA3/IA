@@ -1285,11 +1285,10 @@ export async function generateAiQuestions({ title = "Тест по информ�
     "Сложность: базовая/средняя ОГЭ.",
     "Каждый вопрос должен иметь однозначно проверяемый правильный ответ.",
     "Верни ТОЛЬКО JSON-массив объектов без markdown.",
-    "Формат объекта: {"title":"краткий заголовок","prompt":"текст задания","answer":"правильный ответ","answerType":"text|number"}.",
+    'Формат объекта: {"title":"краткий заголовок","prompt":"текст задания","answer":"правильный ответ","answerType":"text|number"}.',
     "prompt может содержать простой HTML (<br>, <b>, <code>, <pre>) при необходимости; не используй script/style.",
     "answerType=number только если ответ - число.",
-  ].join("
-");
+  ].join("\n");
   const arr = await askGeminiJson(prompt, {
     system: "Ты генерируешь учебные задания. Отвечай только валидным JSON-массивом.",
     temperature: 0.5,
