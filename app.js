@@ -1,4 +1,4 @@
-import { createExam, normalizeAnswer, isAnswerCorrect } from "./generators.js?v=20261127p";
+import { createExam, normalizeAnswer, isAnswerCorrect } from "./generators.js?v=20261127q";
 import {
   getActiveCodes,
   createStudentCodes,
@@ -35,7 +35,7 @@ import {
   askGeminiJson,
   generateAiQuestions,
   gradeAnswersWithAi,
-} from "./storage.js?v=20261127p";
+} from "./storage.js?v=20261127q";
 
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => Array.from(document.querySelectorAll(selector));

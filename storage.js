@@ -1312,16 +1312,15 @@ export async function gradeAnswersWithAi(questions = [], answers = {}) {
 
   const prompt = [
     "Проверь ответы ученика строго по эталонным ответам.",
-    "Для каждого вопроса верни verdict: "correct" или "incorrect".",
+    'Для каждого вопроса верни verdict: "correct" или "incorrect".',
     "Считай правильным только фактически эквивалентный ответ. Для number допускай эквивалентные формы числа (например 4 и 4.0). Для text игнорируй регистр, лишние пробелы и незначащие знаки препинания.",
     "Если ответ пустой, неверный, неоднозначный или не совпадает с эталоном - incorrect.",
     "Верни ТОЛЬКО JSON-объект формата:",
-    "{"results":[{"number":1,"verdict":"correct","reason":"кратко"}]}",
+    '{"results":[{"number":1,"verdict":"correct","reason":"кратко"}]}',
     "В results должен быть элемент для каждого вопроса.",
     "Вопросы и ответы:",
     JSON.stringify(prepared),
-  ].join("
-");
+  ].join("\n");
 
   const data = await askGeminiJson(prompt, {
     system: "Ты строгий проверяющий. Отвечай только валидным JSON. Не добавляй пояснения вне JSON.",
