@@ -1,4 +1,4 @@
-import { createExam, normalizeAnswer, isAnswerCorrect } from "./generators.js?v=20261127m";
+import { createExam, normalizeAnswer, isAnswerCorrect } from "./generators.js?v=20261127n";
 import {
   getActiveCodes,
   createStudentCodes,
@@ -32,7 +32,10 @@ import {
   getAiConfig,
   saveAiConfig,
   askGemini,
-} from "./storage.js?v=20261127m";
+  askGeminiJson,
+  generateAiQuestions,
+  gradeAnswersWithAi,
+} from "./storage.js?v=20261127n";
 
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => Array.from(document.querySelectorAll(selector));
@@ -153,6 +156,8 @@ function bindProfileDashboard() {
   $("#start-practice-btn")?.addEventListener("click", async () => {
     const err = $("#profile-event-error");
     err.textContent = "";
+    const btn = $("#start-practice-btn");
+    btn.disabled = true;
     try {
       if (!studentProfile?.code) throw new Error("Сначала войдите в профиль.");
       const created = await startExam({ code: studentProfile.code, questions: createExam(), profile: studentProfile });
@@ -161,6 +166,35 @@ function bindProfileDashboard() {
       activateExam();
     } catch (e) {
       err.textContent = e.message || "Не удалось начать тренировку.";
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $("#start-ai-practice-btn")?.addEventListener("click", async () => {
+    const err = $("#profile-event-error");
+    err.textContent = "";
+    const btn = $("#start-ai-practice-btn");
+    const prev = btn?.textContent;
+    if (btn) { btn.disabled = true; btn.textContent = "Генерация..."; }
+    try {
+      if (!studentProfile?.code) throw new Error("Сначала войдите в профиль.");
+      const cfg = await getAiConfig();
+      if (!cfg.enabled || !cfg.apiKey) throw new Error("ИИ не подключён. Попросите учителя добавить ключ Gemini в панели.");
+      const topic = String($("#ai-practice-topic")?.value || "").trim();
+      const questions = await generateAiQuestions({
+        title: topic ? `Тренировка: ${topic}` : "Тренировка ОГЭ по информатике",
+        count: 8,
+        topic,
+      });
+      const created = await startExam({ code: studentProfile.code, questions, profile: studentProfile });
+      session = created;
+      currentIndex = 0;
+      activateExam();
+    } catch (e) {
+      err.textContent = e.message || "Не удалось сгенерировать вариант.";
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = prev || "Вариант от ИИ"; }
     }
   });
 
@@ -225,7 +259,7 @@ async function renderProfileHistory() {
     box.innerHTML = history.slice(0, 8).map((r) => `
       <div class="history-row">
         <div>
-          <b>${r.score}/8</b> <span class="muted">· ${escapeHtml(new Date(r.finishedAt).toLocaleString("ru-RU"))}</span>
+          <b>${r.score}/${r.total || (r.answers?.length||0) || 8}</b> <span class="muted">· ${escapeHtml(new Date(r.finishedAt).toLocaleString("ru-RU"))}</span>
           <div class="muted small">${r.eventCode ? `Событие: ${escapeHtml(r.eventTitle || r.eventCode)}` : "Тренировка"}</div>
         </div>
         <span class="status-badge ${String(r.status).includes("Принуд") ? "forced" : "completed"}">${escapeHtml(r.status)}</span>
@@ -495,7 +529,7 @@ async function finishExam(status) {
   clearTimeout(inputSaveTimer);
   await saveAnswers(session.answers);
 
-  const checked = session.questions.map((question) => {
+  const localChecked = session.questions.map((question) => {
     const rawVal = session.answers[question.number];
     return {
       number: question.number,
@@ -504,6 +538,28 @@ async function finishExam(status) {
       correct: isAnswerCorrect(rawVal, question.answer),
     };
   });
+
+  let checked = localChecked;
+  let gradingSource = "local";
+  let gradingNote = "";
+
+  try {
+    const aiCfg = await getAiConfig();
+    const canAiGrade = aiCfg.enabled && aiCfg.apiKey && session.questions.some((q) => String(q.answer ?? "").trim() || String(q.prompt ?? "").trim());
+    if (canAiGrade) {
+      const ai = await gradeAnswersWithAi(session.questions, session.answers);
+      const byNumber = new Map((ai || []).map((r) => [Number(r.number), r]));
+      checked = localChecked.map((item) => {
+        const r = byNumber.get(Number(item.number));
+        if (!r) return item;
+        return { ...item, correct: Boolean(r.correct), aiReason: String(r.reason || "").slice(0, 300) };
+      });
+      gradingSource = "ai";
+    }
+  } catch (err) {
+    console.warn("AI grading failed, fallback to local:", err);
+    gradingNote = "ИИ-проверка недоступна, использована локальная проверка.";
+  }
 
   const result = {
     id: session.id,
@@ -518,16 +574,15 @@ async function finishExam(status) {
     finishedAt: new Date().toISOString(),
     durationSeconds: Math.max(0, Math.floor((Date.now() - session.startedAt) / 1000)),
     score: checked.filter((item) => item.correct).length,
+    total: checked.length,
     tabSwitches: session.tabSwitches || 0,
     status,
+    gradingSource,
+    gradingNote,
     answers: checked,
   };
 
-  if (result.mode === "practice") {
-    await saveResult(result);
-  } else {
-    await saveResult(result);
-  }
+  await saveResult(result);
   document.body.classList.remove("in-exam");
   document.removeEventListener("contextmenu", blockContextMenu);
   session = null;
@@ -541,74 +596,58 @@ function formatDuration(seconds) {
 
 function showResult(result) {
   showView("result-view");
-  const totalQ = (result.answers || []).length || 8;
-  const pct = totalQ ? result.score / totalQ : 0;
+  const totalQ = Number(result.total) || (result.answers || []).length || 0;
+  const correctCount = (result.answers || []).filter((a) => a.correct).length;
+  const wrongCount = Math.max(0, totalQ - correctCount);
+  const pct = totalQ ? correctCount / totalQ : 0;
   const grade =
     pct >= 0.85 ? "Отлично" :
     pct >= 0.65 ? "Хорошо" :
     pct >= 0.45 ? "Удовлетворительно" :
     "Нужно повторить";
   const gradeTone = pct >= 0.65 ? "success" : pct >= 0.45 ? "warn" : "danger";
+  const gradingLabel = result.gradingSource === "ai" ? "Проверено ИИ" : "Локальная проверка";
 
   $("#result-view").innerHTML = `
     <div class="card result-card">
       <div class="result-header">
-        <div class="result-badge" aria-hidden="true">
-          ${result.score >= 5
-            ? '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>'
-            : '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v5"/><path d="M12 16h.01"/></svg>'}
-        </div>
-        <p class="card-eyebrow">${result.mode === "practice" ? "Результат тренировки" : "Результат тестирования"}</p>
-        <h2>${result.mode === "practice" ? "Тренировка завершена" : "Работа завершена"}</h2>
+        <p class="card-eyebrow">${result.mode === "practice" ? "Тренировка" : "Событие"} · ${gradingLabel}</p>
+        <h2>Результат: ${correctCount} / ${totalQ}</h2>
+        ${result.gradingNote ? `<p class="form-note">${escapeHtml(result.gradingNote)}</p>` : ""}
       </div>
 
       <div class="result-score-banner">
-        <div class="result-big-number">${result.score}<small> / ${totalQ}</small></div>
+        <div class="result-big-number">${correctCount}<small> / ${totalQ}</small></div>
         <div class="result-grade" data-tone="${gradeTone}">${grade}</div>
       </div>
 
       <div class="result-details-grid">
-        <div class="result-detail-box">
-          <span>Ученик</span>
-          <b>${escapeHtml(result.studentName)}</b>
-        </div>
-        <div class="result-detail-box">
-          <span>Время работы</span>
-          <b>${formatDuration(result.durationSeconds)}</b>
-        </div>
-        <div class="result-detail-box">
-          <span>${result.mode === "practice" ? "Режим" : "ID / событие"}</span>
-          <b>${escapeHtml(result.mode === "practice" ? "Тренировка" : `${result.code}${result.eventCode ? ` · ${result.eventCode}` : ""}`)}</b>
-        </div>
+        <div class="result-detail-box"><span>Верно</span><b>${correctCount}</b></div>
+        <div class="result-detail-box"><span>Неверно</span><b>${wrongCount}</b></div>
+        <div class="result-detail-box"><span>Время</span><b>${formatDuration(result.durationSeconds)}</b></div>
       </div>
 
-      <h3 class="section-title">Разбор заданий</h3>
+      <h3 class="section-title">Разбор</h3>
       <div class="review-list">
-        ${result.answers
-      .map(
-        (item) => `
+        ${(result.answers || []).map((item) => `
           <div class="review-row ${item.correct ? "correct" : "wrong"}">
-            <span class="review-row-main"><span class="review-num">Задание ${item.number}</span><b>${escapeHtml(item.title)}</b></span>
+            <span class="review-row-main"><span class="review-num">№${item.number}</span><b>${escapeHtml(item.title || "")}</b></span>
             <span class="review-status-tag">
               ${item.correct
-                ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span>Верно</span>'
-                : '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg><span>Ошибка</span>'}
+                ? '<span>Верно</span>'
+                : '<span>Неверно</span>'}
             </span>
-          </div>`
-      )
-      .join("")}
+          </div>`).join("")}
       </div>
 
       <div class="result-actions">
-        <button class="button button-ghost" type="button" id="to-login-btn">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h18"/><path d="M9 6 3 12l6 6"/></svg>
-          <span>На главную</span>
-        </button>
+        <button class="button button-ghost" type="button" id="to-login-btn">На главную</button>
       </div>
     </div>
   `;
 
   $("#to-login-btn").addEventListener("click", () => {
+    showProfileDashboard();
     showView("login-view");
   });
 }
@@ -793,7 +832,7 @@ async function renderTeacher() {
         <div class="teacher-header-text">
           <p class="card-eyebrow">${staffActor.role === "admin" ? "Администратор" : "Учитель"}</p>
           <h1>${staffActor.role === "admin" ? "Панель администратора" : "Панель учителя"}</h1>
-          <p class="panel-subtitle">${escapeHtml(staffActor.name)} · управление тестами, событиями и результатами.</p>
+          <p class="panel-subtitle">${escapeHtml(staffActor.name)}</p>
         </div>
         <div class="teacher-header-actions">
           <button class="button button-ghost" type="button" id="teacher-logout">Выйти</button>
@@ -1028,7 +1067,7 @@ async function renderTeacher() {
           <div class="card">
             <div class="card-block-head">
               <h2>ИИ (Gemini)</h2>
-              <p class="panel-subtitle">Подготовка к подключению Gemini 2.5 Flash. Ключ хранится локально в браузере.</p>
+              <p class="panel-subtitle">Ключ хранится в Supabase и кэшируется локально.</p>
             </div>
             <div class="form-group">
               <label for="ai-api-key">API ключ Gemini</label>
@@ -1311,42 +1350,43 @@ async function renderTeacher() {
   $("#btn-ai-generate")?.addEventListener("click", async () => {
     if (!selectedCustomTest) return;
     const note = $("#test-save-note");
+    const btn = $("#btn-ai-generate");
+    const prev = btn?.textContent;
+    if (btn) { btn.disabled = true; btn.textContent = "Генерация..."; }
     try {
       const title = $("#test-title-input")?.value?.trim() || selectedCustomTest.title;
       const count = Math.min(15, Math.max(5, selectedCustomTest.questions.length || 5));
-      if (note) note.textContent = "ИИ генерирует вопросы...";
-      const raw = await askGemini(
-        `Создай ${count} вопросов для теста по информатике на тему "${title}". Верни ТОЛЬКО JSON-массив объектов: [{"title":"...","prompt":"...","answer":"...","answerType":"text|number"}]. Без markdown.`,
-        { system: "Ты помощник учителя. Отвечай только валидным JSON." }
-      );
-      const jsonText = raw.replace(/```json|```/g, "").trim();
-      const arr = JSON.parse(jsonText);
-      if (!Array.isArray(arr) || !arr.length) throw new Error("ИИ вернул неверный формат.");
-      const questions = arr.slice(0, 15).map((q, i) => ({
-        number: i + 1,
-        title: String(q.title || `Вопрос ${i + 1}`).slice(0, 200),
-        prompt: String(q.prompt || "").trim(),
-        answer: String(q.answer ?? "").trim(),
-        answerType: q.answerType === "number" ? "number" : "text",
-      })).filter((q) => q.prompt && q.answer);
-      if (questions.length < 5) throw new Error("ИИ сгенерировал мало валидных вопросов.");
+      const questions = await generateAiQuestions({ title, count });
       await saveCustomTest({ ...selectedCustomTest, title, questions });
-      if (note) note.textContent = "Вопросы сгенерированы ИИ. Проверьте и сохраните при необходимости.";
+      if (note) note.textContent = "Вопросы сгенерированы ИИ.";
       await renderTeacher();
     } catch (err) {
       if (note) note.textContent = err.message || "Ошибка ИИ.";
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = prev || "Сгенерировать с ИИ"; }
     }
   });
 
   // AI config
-  const aiCfg = getAiConfig();
-  const aiKey = $("#ai-api-key");
-  const aiEnabled = $("#ai-enabled");
-  if (aiKey) aiKey.value = aiCfg.apiKey || "";
-  if (aiEnabled) aiEnabled.checked = !!aiCfg.enabled;
-  $("#btn-save-ai")?.addEventListener("click", () => {
-    saveAiConfig({ apiKey: $("#ai-api-key")?.value?.trim() || "", enabled: !!$("#ai-enabled")?.checked });
-    const n = $("#ai-save-note"); if (n) n.textContent = "Настройки ИИ сохранены.";
+  try {
+    const aiCfg = await getAiConfig();
+    const aiKey = $("#ai-api-key");
+    const aiEnabled = $("#ai-enabled");
+    if (aiKey) aiKey.value = aiCfg.apiKey || "";
+    if (aiEnabled) aiEnabled.checked = !!aiCfg.enabled;
+  } catch {}
+  $("#btn-save-ai")?.addEventListener("click", async () => {
+    const n = $("#ai-save-note");
+    const btn = $("#btn-save-ai");
+    if (btn) btn.disabled = true;
+    try {
+      await saveAiConfig({ apiKey: $("#ai-api-key")?.value?.trim() || "", enabled: !!$("#ai-enabled")?.checked });
+      if (n) n.textContent = "Настройки ИИ сохранены (Supabase + локально).";
+    } catch (err) {
+      if (n) n.textContent = err.message || "Не удалось сохранить настройки ИИ.";
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   });
 
   $("#download-csv-btn")?.addEventListener("click", () => downloadCsv(sortedResults));
@@ -1388,7 +1428,7 @@ function downloadCsv(results) {
           `${item.answer || ""}${item.correct ? " (верно)" : " (неверно)"}`,
         ])
       );
-      const total = (res.answers || []).length || 8;
+      const total = res.total || (res.answers || []).length || 8;
       return [
         res.studentName || res.fullName || "",
         res.className || "",

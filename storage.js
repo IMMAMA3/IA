@@ -74,10 +74,13 @@ const KEYS = {
   profile: "oge.profile.v1",
   events: "oge.events.v1",
   customTests: "oge.custom.tests.v1",
+  aiConfig: "oge.ai.config.v1",
 };
 
 const PROFILE_MARK = "__PROFILE__";
 const EVENT_MARK = "__EVENT__";
+const AI_CONFIG_MARK = "__AI_CONFIG__";
+const AI_CONFIG_CODE = "CFG-AI-GEMINI";
 
 const readLocal = (key, fallback) => {
   try {
@@ -141,7 +144,7 @@ function isStaffRow(row) {
   return code.startsWith("TCHR-") || cls === "__STAFF__" || cls === "STAFF" || cls === "__TEACHER__";
 }
 function isServiceRow(row) {
-  return isTeacherCodeRecord(row) || isEventRow(row) || isProfileRow(row) || isStaffRow(row) || isTestRow(row);
+  return isTeacherCodeRecord(row) || isEventRow(row) || isProfileRow(row) || isStaffRow(row) || isTestRow(row) || String(row?.class_name || "") === AI_CONFIG_MARK || String(row?.code || "") === AI_CONFIG_CODE;
 }
 
 function profileFromRow(row) {
@@ -769,25 +772,30 @@ export async function saveResult(result) {
 
   if (sb) {
     try {
-      await sb.from("exam_results").insert([
-        {
-          id: result.id,
-          code: result.code,
-          student_name: result.studentName,
-          class_name: result.className || "",
-          started_at: result.startedAt,
-          finished_at: result.finishedAt,
-          duration_seconds: result.durationSeconds,
-          score: result.score,
-          tab_switches: result.tabSwitches,
-          status: result.status,
-          answers: JSON.stringify(result.answers || []),
-          event_code: result.eventCode || null,
-          event_title: result.eventTitle || null,
-          profile_code: result.profileCode || null,
-          mode: result.mode || null,
-        },
-      ]);
+      const payload = {
+        id: result.id,
+        code: result.code,
+        student_name: result.studentName,
+        class_name: result.className || "",
+        started_at: result.startedAt,
+        finished_at: result.finishedAt,
+        duration_seconds: result.durationSeconds,
+        score: result.score,
+        tab_switches: result.tabSwitches,
+        status: result.status,
+        answers: JSON.stringify(result.answers || []),
+        event_code: result.eventCode || null,
+        event_title: result.eventTitle || null,
+        profile_code: result.profileCode || null,
+        mode: result.mode || null,
+      };
+      // Optional fields: only include if provided; may fail on strict schema, so retry minimal.
+      const extended = { ...payload };
+      if (result.total != null) extended.total = Number(result.total);
+      if (result.gradingSource) extended.grading_source = String(result.gradingSource);
+      let { error } = await sb.from("exam_results").insert([extended]);
+      if (error) ({ error } = await sb.from("exam_results").insert([payload]));
+      if (error) throw error;
     } catch (err) {
       console.error("Ошибка сохранения результата в Supabase:", err);
     }
@@ -893,20 +901,26 @@ export async function getProfileHistory(profileCode) {
     } catch {}
   }
   if (!rows.length) rows = readLocal(KEYS.results, []).filter((r) => String(r.code || "").toUpperCase() === code);
-  return rows.map((doc) => ({
-    id: doc.id,
-    code: doc.code,
-    studentName: doc.student_name || doc.studentName,
-    className: doc.class_name || doc.className || "",
-    startedAt: doc.started_at || doc.startedAt,
-    finishedAt: doc.finished_at || doc.finishedAt || doc.created_at,
-    durationSeconds: Number(doc.duration_seconds ?? doc.durationSeconds) || 0,
-    score: Number(doc.score) || 0,
-    tabSwitches: Number(doc.tab_switches ?? doc.tabSwitches) || 0,
-    status: doc.status || "Завершён штатно",
-    eventCode: doc.event_code || doc.eventCode || "",
-    eventTitle: doc.event_title || doc.eventTitle || "",
-  })).sort((a,b)=>new Date(b.finishedAt)-new Date(a.finishedAt));
+  return rows.map((doc) => {
+    let parsedAnswers = [];
+    try { parsedAnswers = typeof doc.answers === "string" ? JSON.parse(doc.answers) : (doc.answers || []); } catch { parsedAnswers = []; }
+    return {
+      id: doc.id,
+      code: doc.code,
+      studentName: doc.student_name || doc.studentName,
+      className: doc.class_name || doc.className || "",
+      startedAt: doc.started_at || doc.startedAt,
+      finishedAt: doc.finished_at || doc.finishedAt || doc.created_at,
+      durationSeconds: Number(doc.duration_seconds ?? doc.durationSeconds) || 0,
+      score: Number(doc.score) || 0,
+      total: Array.isArray(parsedAnswers) ? parsedAnswers.length : 0,
+      tabSwitches: Number(doc.tab_switches ?? doc.tabSwitches) || 0,
+      status: doc.status || "Завершён штатно",
+      eventCode: doc.event_code || doc.eventCode || "",
+      eventTitle: doc.event_title || doc.eventTitle || "",
+      answers: parsedAnswers,
+    };
+  }).sort((a,b)=>new Date(b.finishedAt)-new Date(a.finishedAt));
 }
 
 export async function createEvent({ title, owner }) {
@@ -956,6 +970,7 @@ export async function getResults(eventCode = "") {
       finishedAt: doc.finished_at || doc.finishedAt || doc.created_at,
       durationSeconds: Number(doc.duration_seconds ?? doc.durationSeconds) || 0,
       score: Number(doc.score) || 0,
+      total: Number(doc.total) || (Array.isArray(parsedAnswers) ? parsedAnswers.length : 0),
       tabSwitches: Number(doc.tab_switches ?? doc.tabSwitches) || 0,
       status: doc.status || "Завершён штатно",
       answers: parsedAnswers,
@@ -963,6 +978,7 @@ export async function getResults(eventCode = "") {
       eventTitle: doc.event_title || doc.eventTitle || "",
       profileCode: doc.profile_code || doc.profileCode || "",
       mode: doc.mode || (doc.event_code || doc.eventCode ? "event" : "practice"),
+      gradingSource: doc.grading_source || doc.gradingSource || "",
     };
   };
   const sb = await initSupabase();
@@ -1102,41 +1118,245 @@ export function makeTestCode() {
   return `TST-${String(Math.floor(100000 + Math.random() * 900000))}`;
 }
 
-// ---------------- ИИ (Gemini 2.5 Flash) - подготовка ----------------
+// ---------------- ИИ (Gemini) ----------------
 
-const AI_CONFIG_KEY = "oge.ai.config.v1";
+const AI_CONFIG_KEY = KEYS.aiConfig;
+const AI_DEFAULTS = { provider: "gemini", model: "gemini-2.5-flash", apiKey: "", enabled: false, updatedAt: "" };
 
-export function getAiConfig() {
-  return readLocal(AI_CONFIG_KEY, { provider: "gemini", model: "gemini-2.5-flash", apiKey: "", enabled: false });
+function normalizeAiConfig(cfg = {}) {
+  const apiKey = String(cfg?.apiKey ?? cfg?.key ?? "").trim();
+  const enabled = Boolean(cfg?.enabled) && Boolean(apiKey);
+  const model = String(cfg?.model || AI_DEFAULTS.model).trim() || AI_DEFAULTS.model;
+  return {
+    provider: "gemini",
+    model,
+    apiKey,
+    enabled,
+    updatedAt: cfg?.updatedAt || new Date().toISOString(),
+  };
 }
 
-export function saveAiConfig(config) {
-  const current = getAiConfig();
-  const next = { ...current, ...config, provider: "gemini", model: "gemini-2.5-flash" };
+function aiConfigToRow(cfg) {
+  const c = normalizeAiConfig(cfg);
+  return {
+    code: AI_CONFIG_CODE,
+    student_name: "AI_CONFIG",
+    class_name: AI_CONFIG_MARK,
+    used: false,
+    created_at: c.updatedAt,
+    used_at: null,
+    session_id: `AI:${JSON.stringify({ provider: c.provider, model: c.model, apiKey: c.apiKey, enabled: c.enabled, updatedAt: c.updatedAt })}`,
+  };
+}
+
+function aiConfigFromRow(row) {
+  let payload = {};
+  try { payload = JSON.parse(String(row?.session_id || "").replace(/^AI:/, "") || "{}"); } catch { payload = {}; }
+  return normalizeAiConfig({
+    apiKey: payload.apiKey || "",
+    enabled: payload.enabled,
+    model: payload.model,
+    updatedAt: payload.updatedAt || row?.created_at,
+  });
+}
+
+export function getLocalAiConfig() {
+  return normalizeAiConfig(readLocal(AI_CONFIG_KEY, AI_DEFAULTS));
+}
+
+export async function getAiConfig() {
+  const local = getLocalAiConfig();
+  const sb = await initSupabase();
+  if (!sb) return local;
+  try {
+    const { data, error } = await sb
+      .from("access_codes")
+      .select("*")
+      .eq("code", AI_CONFIG_CODE)
+      .maybeSingle();
+    if (!error && data) {
+      const cloud = aiConfigFromRow(data);
+      // Prefer cloud when it has key/config; keep local if cloud empty but local has key.
+      const chosen = (cloud.apiKey || cloud.updatedAt) ? cloud : local;
+      writeLocal(AI_CONFIG_KEY, chosen);
+      return chosen;
+    }
+  } catch (err) {
+    console.warn("Не удалось загрузить AI config из Supabase:", err);
+  }
+  return local;
+}
+
+export async function saveAiConfig(config) {
+  const current = await getAiConfig().catch(() => getLocalAiConfig());
+  const next = normalizeAiConfig({ ...current, ...config, updatedAt: new Date().toISOString() });
   writeLocal(AI_CONFIG_KEY, next);
+  const sb = await initSupabase();
+  if (sb) {
+    try {
+      await upsertCodeRow(sb, aiConfigToRow(next));
+    } catch (err) {
+      console.warn("Не удалось сохранить AI config в Supabase:", err);
+    }
+  }
   return next;
 }
 
-export async function askGemini(prompt, { system = "" } = {}) {
-  const cfg = getAiConfig();
+function extractGeminiText(data) {
+  return data?.candidates?.[0]?.content?.parts?.map((p) => p?.text || "").join("").trim() || "";
+}
+
+export function extractJsonFromText(text) {
+  const raw = String(text || "").trim();
+  if (!raw) throw new Error("Пустой ответ ИИ.");
+  const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = (fenced ? fenced[1] : raw).trim();
+  try { return JSON.parse(candidate); } catch {}
+  const firstArr = candidate.indexOf("[");
+  const lastArr = candidate.lastIndexOf("]");
+  if (firstArr !== -1 && lastArr > firstArr) {
+    try { return JSON.parse(candidate.slice(firstArr, lastArr + 1)); } catch {}
+  }
+  const firstObj = candidate.indexOf("{");
+  const lastObj = candidate.lastIndexOf("}");
+  if (firstObj !== -1 && lastObj > firstObj) {
+    try { return JSON.parse(candidate.slice(firstObj, lastObj + 1)); } catch {}
+  }
+  throw new Error("ИИ вернул невалидный JSON.");
+}
+
+export async function askGemini(prompt, { system = "", temperature = 0.2, maxOutputTokens = 2048, json = false } = {}) {
+  const cfg = await getAiConfig();
   if (!cfg.enabled || !cfg.apiKey) {
-    throw new Error("ИИ не подключён. Добавьте API ключ Gemini в настройках учителя.");
+    throw new Error("ИИ не подключён. Добавьте и включите ключ Gemini в панели учителя.");
   }
   const model = cfg.model || "gemini-2.5-flash";
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`;
   const body = {
-    contents: [{ role: "user", parts: [{ text: system ? `${system}\n\n${prompt}` : prompt }] }],
-    generationConfig: { temperature: 0.4, maxOutputTokens: 1024 },
+    contents: [{ role: "user", parts: [{ text: system ? `${system}\n\n${prompt}` : String(prompt || "") }] }],
+    generationConfig: {
+      temperature,
+      maxOutputTokens,
+      ...(json ? { responseMimeType: "application/json" } : {}),
+    },
   };
-  const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
-    throw new Error(`Ошибка Gemini: ${res.status} ${errText.slice(0, 200)}`);
+    throw new Error(`Ошибка Gemini: ${res.status} ${errText.slice(0, 180)}`);
   }
   const data = await res.json();
-  const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("").trim();
+  const text = extractGeminiText(data);
   if (!text) throw new Error("Gemini не вернул ответ.");
   return text;
+}
+
+export async function askGeminiJson(prompt, options = {}) {
+  const raw = await askGemini(prompt, { ...options, json: true });
+  return extractJsonFromText(raw);
+}
+
+function normalizeGeneratedQuestion(q, i) {
+  const answerType = q?.answerType === "number" ? "number" : "text";
+  const answer = String(q?.answer ?? q?.correctAnswer ?? "").trim().slice(0, 500);
+  const prompt = String(q?.prompt ?? q?.text ?? q?.question ?? "").trim().slice(0, 5000);
+  const title = String(q?.title || `Вопрос ${i + 1}`).trim().slice(0, 200) || `Вопрос ${i + 1}`;
+  return {
+    number: i + 1,
+    title,
+    prompt,
+    answer,
+    answerType,
+    source: "ai",
+  };
+}
+
+export async function generateAiQuestions({ title = "Тест по информатике ОГЭ", count = 5, topic = "", difficulty = "oge" } = {}) {
+  const safeCount = Math.min(15, Math.max(5, Number(count) || 5));
+  const safeTitle = String(title || "Тест по информатике ОГЭ").trim().slice(0, 120);
+  const safeTopic = String(topic || "").trim().slice(0, 300);
+  const prompt = [
+    `Создай ${safeCount} заданий для ученика по информатике (ОГЭ).`,
+    `Название/тема: ${safeTitle}${safeTopic ? `. Уточнение: ${safeTopic}` : ""}.`,
+    "Сложность: базовая/средняя ОГЭ.",
+    "Каждый вопрос должен иметь однозначно проверяемый правильный ответ.",
+    "Верни ТОЛЬКО JSON-массив объектов без markdown.",
+    "Формат объекта: {"title":"краткий заголовок","prompt":"текст задания","answer":"правильный ответ","answerType":"text|number"}.",
+    "prompt может содержать простой HTML (<br>, <b>, <code>, <pre>) при необходимости; не используй script/style.",
+    "answerType=number только если ответ - число.",
+  ].join("
+");
+  const arr = await askGeminiJson(prompt, {
+    system: "Ты генерируешь учебные задания. Отвечай только валидным JSON-массивом.",
+    temperature: 0.5,
+    maxOutputTokens: 4096,
+  });
+  if (!Array.isArray(arr)) throw new Error("ИИ вернул неверный формат вопросов.");
+  const questions = arr.map(normalizeGeneratedQuestion).filter((q) => q.prompt && q.answer).slice(0, 15);
+  if (questions.length < 5) throw new Error("ИИ сгенерировал недостаточно валидных вопросов.");
+  return questions.map((q, i) => ({ ...q, number: i + 1 }));
+}
+
+export async function gradeAnswersWithAi(questions = [], answers = {}) {
+  const prepared = (Array.isArray(questions) ? questions : []).map((q, i) => ({
+    number: Number(q?.number) || i + 1,
+    title: String(q?.title || `Вопрос ${i + 1}`).slice(0, 200),
+    prompt: String(q?.prompt || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 1200),
+    expectedAnswer: String(q?.answer ?? "").trim().slice(0, 300),
+    answerType: q?.answerType === "number" ? "number" : "text",
+    studentAnswer: String(answers?.[q?.number] ?? answers?.[i + 1] ?? "").trim().slice(0, 500),
+  }));
+
+  const prompt = [
+    "Проверь ответы ученика строго по эталонным ответам.",
+    "Для каждого вопроса верни verdict: "correct" или "incorrect".",
+    "Считай правильным только фактически эквивалентный ответ. Для number допускай эквивалентные формы числа (например 4 и 4.0). Для text игнорируй регистр, лишние пробелы и незначащие знаки препинания.",
+    "Если ответ пустой, неверный, неоднозначный или не совпадает с эталоном - incorrect.",
+    "Верни ТОЛЬКО JSON-объект формата:",
+    "{"results":[{"number":1,"verdict":"correct","reason":"кратко"}]}",
+    "В results должен быть элемент для каждого вопроса.",
+    "Вопросы и ответы:",
+    JSON.stringify(prepared),
+  ].join("
+");
+
+  const data = await askGeminiJson(prompt, {
+    system: "Ты строгий проверяющий. Отвечай только валидным JSON. Не добавляй пояснения вне JSON.",
+    temperature: 0,
+    maxOutputTokens: 2048,
+  });
+
+  const rows = Array.isArray(data) ? data : data?.results;
+  if (!Array.isArray(rows)) throw new Error("ИИ вернул неверный формат проверки.");
+
+  const byNumber = new Map();
+  for (const row of rows) {
+    const number = Number(row?.number ?? row?.question ?? row?.id);
+    if (!Number.isFinite(number)) continue;
+    const verdict = String(row?.verdict || row?.result || row?.status || "").toLowerCase().trim();
+    const correct = verdict === "correct" || verdict === "верно" || verdict === "true" || verdict === "ok" || verdict === "pass" || row?.correct === true || row?.isCorrect === true;
+    const incorrect = verdict === "incorrect" || verdict === "неверно" || verdict === "false" || verdict === "wrong" || verdict === "fail" || row?.correct === false || row?.isCorrect === false;
+    if (!correct && !incorrect) continue;
+    byNumber.set(number, {
+      number,
+      correct: Boolean(correct && !incorrect ? true : correct),
+      reason: String(row?.reason || row?.feedback || row?.comment || "").trim().slice(0, 300),
+    });
+  }
+
+  const out = prepared.map((q) => {
+    const graded = byNumber.get(q.number);
+    if (graded) return graded;
+    // Conservative fallback: if AI omitted an item, do not count as correct.
+    return { number: q.number, correct: false, reason: "ИИ не вернул вердикт по вопросу." };
+  });
+  const hasAny = out.some((r) => byNumber.has(r.number));
+  if (!hasAny) throw new Error("ИИ не вернул вердикты по вопросам.");
+  return out;
 }
 
 // ---------------- ТЕМА ОФОРМЛЕНИЯ ----------------
