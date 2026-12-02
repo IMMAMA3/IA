@@ -871,9 +871,9 @@ export async function registerProfile({ name, className = "" }) {
   try { (await getCodesRaw(sb)).forEach((r) => existing.add(String(r.code || "").toUpperCase())); } catch {}
   let code = makeId();
   while (existing.has(code)) code = makeId();
+  if (!/^\d{6}$/.test(code)) throw new Error("Ошибка генерации ID профиля.");
   const profile = normalizeProfile({ code, name: cleanName, className: cleanClass, createdAt: new Date().toISOString() });
   await upsertCodeRow(sb, profileToRow(profile));
-  saveLocalProfile(profile);
   return profile;
 }
 

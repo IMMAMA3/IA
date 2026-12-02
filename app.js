@@ -1,4 +1,4 @@
-import { createExam, normalizeAnswer, isAnswerCorrect } from "./generators.js?v=20261127v";
+import { createExam, normalizeAnswer, isAnswerCorrect } from "./generators.js?v=20261127x";
 import {
   getActiveCodes,
   createStudentCodes,
@@ -35,7 +35,7 @@ import {
   askGeminiJson,
   generateAiQuestions,
   gradeAnswersWithAi,
-} from "./storage.js?v=20261127v";
+} from "./storage.js?v=20261127x";
 
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => Array.from(document.querySelectorAll(selector));
@@ -899,8 +899,8 @@ async function renderTeacher() {
         <div class="teacher-sidebar">
           <div class="card">
             <div class="card-block-head">
-              <h2>Профили учеников</h2>
-              <p class="panel-subtitle">Создайте профиль ученика и выдайте 6-значный ID.</p>
+              <h2>Профиль ученика (6 цифр)</h2>
+              <p class="panel-subtitle">Создаёт постоянный ID профиля ученика. Не EVT и не тест.</p>
             </div>
             <div class="form-group">
               <label for="new-profile-name">Имя и фамилия</label>
@@ -911,15 +911,15 @@ async function renderTeacher() {
               <input id="new-profile-class" class="task-answer-input" style="max-width:100%" placeholder="9А">
             </div>
             <div class="sidebar-actions">
-              <button class="button button-primary" type="button" id="btn-create-profile">Создать профиль</button>
+              <button class="button button-primary" type="button" id="btn-create-profile">Создать профиль (6 цифр)</button>
             </div>
             <p id="created-profile-note" class="form-note hidden"></p>
           </div>
 
           <div class="card">
             <div class="card-block-head">
-              <h2>Событие / Тест</h2>
-              <p class="panel-subtitle">Создайте событие или собственный тест (5–15 вопросов).</p>
+              <h2>Событие / Тест (EVT/TST)</h2>
+              <p class="panel-subtitle">Событие/тест для класса. Для входа ученика по ID события используйте блок ниже.</p>
             </div>
             <div class="form-group">
               <label for="event-title">Название</label>
@@ -1168,9 +1168,11 @@ async function renderTeacher() {
       $("#new-profile-name").value = "";
       $("#new-profile-class").value = "";
       if (note) {
-        note.textContent = `Профиль создан: ${profile.name} — ID ${profile.code}. Выдайте этот ID ученику.`;
+        note.textContent = `Профиль создан: ${profile.name} — ID ${profile.code} (6 цифр).`;
         note.classList.remove("hidden");
       }
+      modal(`<h2>Профиль создан</h2><p><b>${escapeHtml(profile.name)}</b></p><p>ID профиля: <code style="font-size:20px;font-weight:700">${escapeHtml(profile.code)}</code></p><div class="modal-actions"><button class="button button-primary" type="button" id="modal-ok">ОК</button></div>`);
+      $("#modal-ok")?.addEventListener("click", clearModal);
     } catch (err) { alert(err.message || "Не удалось создать профиль."); }
   });
 
@@ -1238,22 +1240,28 @@ async function renderTeacher() {
   $("#btn-create-named-codes")?.addEventListener("click", async () => {
     const rawNames = $("#students-names").value;
     const defaultCls = $("#students-class").value.trim() || "9А";
-    const lines = rawNames.split("\n").map((s) => s.trim()).filter(Boolean);
-    if (!selectedEvent) { alert("Сначала создайте или выберите событие/тест."); return; }
-    if (lines.length === 0) { alert("Введите хотя бы одно имя ученика."); return; }
+    const names = rawNames.split("\n").map((s) => s.trim()).filter(Boolean);
+    const ev = selectedEvent;
+    if (!ev) { alert("Сначала выберите событие/тест."); return; }
+    if (names.length === 0) { alert("Введите хотя бы одно имя ученика."); return; }
+    const btn = $("#btn-create-named-codes");
+    if (btn) btn.disabled = true;
     try {
-      const created = await createStudentCodes(lines, defaultCls, selectedEvent);
+      const created = await createStudentCodes(names, defaultCls, ev);
       $("#students-names").value = "";
       await renderTeacher();
+      const list = created.map((c) => `<div><code>${escapeHtml(c.code)}</code> — ${escapeHtml(c.studentName)}</div>`).join("");
       modal(`
-        <h2>ID созданы</h2>
-        <p><b>${escapeHtml(selectedEvent.title)}</b> (${escapeHtml(selectedEvent.code)})</p>
-        <p>Создано ID: <b>${created.length}</b>.</p>
+        <h2>ID учеников созданы</h2>
+        <p><b>${escapeHtml(ev.title)}</b> (${escapeHtml(ev.code)})</p>
+        <div style="margin:12px 0;max-height:240px;overflow:auto">${list || "—"}</div>
         <div class="modal-actions"><button class="button button-primary" type="button" id="modal-ok">ОК</button></div>
       `);
       $("#modal-ok").addEventListener("click", clearModal);
     } catch (err) {
       alert(err.message || "Не удалось создать ID");
+    } finally {
+      if (btn) btn.disabled = false;
     }
   });
 
