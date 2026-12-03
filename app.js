@@ -10,6 +10,7 @@ import {
   saveResult,
   getResults,
   clearLocalData,
+  clearAllDataExceptAdminAndTeachers,
   getSavedTheme,
   saveTheme,
   initSupabase,
@@ -1085,7 +1086,7 @@ async function renderTeacher() {
           </div>
           <div class="card"><div class="card-block-head"><h2>Система</h2><p class="panel-subtitle">Служебные действия.</p></div>
             <div class="form-note" style="margin-bottom:12px">Статус: ${isUsingCloud() ? "Supabase подключён" : "Локальный режим"}.</div>
-            ${staffActor.role === "admin" ? `<button class="button button-danger button-wide" type="button" id="clear-local-btn">Очистить локальные данные</button>` : `<div class="empty-note">Служебные действия доступны администратору.</div>`}
+            ${staffActor.role === "admin" ? `<button class="button button-danger button-wide" type="button" id="clear-data-btn">ОЧИСТКА ДАННЫХ</button><p class="form-note" style="margin-top:8px">Удалит результаты, коды, события, тесты, профили и сессии. Профиль администратора и учителя сохранятся.</p>` : `<div class="empty-note">Служебные действия доступны администратору.</div>`}
           </div>
         </div>
         ${staffActor.role === "admin" ? `
@@ -1140,7 +1141,24 @@ async function renderTeacher() {
   if (staffActor.role === "admin") {
     $("#btn-create-teacher")?.addEventListener("click", async () => { const name=$("#new-teacher-name").value.trim(); const login=$("#new-teacher-login").value.trim(); const password=$("#new-teacher-password").value.trim(); try { await createTeacher({name,login,password}); await renderTeacher(); } catch(err){ alert(err.message||"Не удалось добавить учителя."); } });
     document.querySelectorAll("[data-delete-teacher]").forEach((btn) => btn.addEventListener("click", async () => { const id=btn.getAttribute("data-delete-teacher"); if(!id||!confirm("Удалить этого учителя?")) return; await deleteTeacher(id); await renderTeacher(); }));
-    $("#clear-local-btn")?.addEventListener("click", () => { modal(`<h2>Очистить локальные данные?</h2><p>Будут удалены локальные коды, результаты и кэш на этом устройстве.</p><div class="modal-actions"><button class="button button-ghost" type="button" id="cancel-clear">Отмена</button><button class="button button-danger" type="button" id="confirm-clear">Очистить</button></div>`); $("#cancel-clear").addEventListener("click",clearModal); $("#confirm-clear").addEventListener("click", async () => { await clearLocalData(); clearModal(); clearStaffSession(); staffActor=null; showView("login-view"); }); });
+    $("#clear-data-btn")?.addEventListener("click", () => {
+      modal(`<h2>ОЧИСТКА ДАННЫХ</h2><p>Будут удалены результаты, коды, события, тесты, профили учеников, сессии и кэш ИИ. Профиль администратора и учителя сохранятся.</p><div class="modal-actions"><button class="button button-ghost" type="button" id="cancel-clear">Отмена</button><button class="button button-danger" type="button" id="confirm-clear">Очистить</button></div>`);
+      $("#cancel-clear").addEventListener("click", clearModal);
+      $("#confirm-clear").addEventListener("click", async () => {
+        const btn = $("#confirm-clear");
+        if (btn) { btn.disabled = true; btn.textContent = "Очистка..."; }
+        try {
+          const res = await clearAllDataExceptAdminAndTeachers();
+          clearModal();
+          if (!res.ok) alert("Данные очищены частично. Проверьте подключение Supabase и права доступа.");
+          window.__selectedEventCode = "";
+          await renderTeacher();
+        } catch (err) {
+          clearModal();
+          alert(err.message || "Не удалось очистить данные.");
+        }
+      });
+    });
   }
   } catch (err) {
     console.error("renderTeacher error", err);

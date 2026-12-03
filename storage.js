@@ -1063,6 +1063,49 @@ export async function clearLocalData() {
   localStorage.removeItem("oge.ai.config.v1");
 }
 
+export async function clearAllDataExceptAdminAndTeachers() {
+  const keepLocalKeys = new Set([KEYS.theme, KEYS.staff, KEYS.staffSession]);
+  Object.values(KEYS).forEach((key) => {
+    if (!keepLocalKeys.has(key)) localStorage.removeItem(key);
+  });
+  localStorage.removeItem("oge.ai.config.v1");
+
+  const sb = await initSupabase();
+  if (!sb) return { ok: true, cloud: false };
+
+  const errors = [];
+  try {
+    const { error } = await sb.from("exam_results").delete().neq("id", "__never__");
+    if (error) errors.push(`exam_results: ${error.message}`);
+  } catch (e) { errors.push(`exam_results: ${e.message || e}`); }
+
+  try {
+    const { error } = await sb.from("exam_sessions").delete().neq("id", "__never__");
+    if (error) errors.push(`exam_sessions: ${error.message}`);
+  } catch (e) { errors.push(`exam_sessions: ${e.message || e}`); }
+
+  try {
+    const { data, error } = await sb.from("access_codes").select("code,class_name,session_id");
+    if (error) throw error;
+    const rows = Array.isArray(data) ? data : [];
+    const toDelete = rows.filter((r) => {
+      const code = String(r?.code || "").toUpperCase();
+      const cls = String(r?.class_name || "").toUpperCase();
+      const sid = String(r?.session_id || "");
+      const isTeacher = code.startsWith("TCHR-") || cls === "__STAFF__" || cls === "STAFF" || cls === "__TEACHER__";
+      return !isTeacher;
+    }).map((r) => String(r.code || "")).filter(Boolean);
+    for (let i = 0; i < toDelete.length; i += 100) {
+      const chunk = toDelete.slice(i, i + 100);
+      const { error: delErr } = await sb.from("access_codes").delete().in("code", chunk);
+      if (delErr) { errors.push(`access_codes: ${delErr.message}`); break; }
+    }
+  } catch (e) { errors.push(`access_codes: ${e.message || e}`); }
+
+  if (errors.length) console.warn("clearAllDataExceptAdminAndTeachers partial errors:", errors);
+  return { ok: errors.length === 0, cloud: true, errors };
+}
+
 
 // ---------------- СОБСТВЕННЫЕ ТЕСТЫ УЧИТЕЛЯ ----------------
 
