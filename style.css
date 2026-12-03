@@ -1093,3 +1093,31 @@ body.in-exam .site-footer { opacity: 0.92; }
 .test-q-row { border: 1px solid var(--border); border-radius: 12px; padding: 12px; background: var(--bg-surface-alt); }
 .test-q-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
 .test-q-head b { font-size: 13px; }
+
+
+/* Topic practice / hints / instant check / matrix */
+.hint-block { margin: 12px 0; }
+.hint-content { margin-top: 8px; padding: 12px 14px; border-radius: 12px; background: var(--surface-muted, rgba(127,127,127,.08)); border: 1px solid var(--border); font-size: 14px; line-height: 1.5; }
+.answer-row { display:flex; gap:8px; align-items:stretch; flex-wrap:wrap; }
+.answer-row .task-answer-input { flex:1; min-width:180px; }
+.instant-check-note { min-height: 22px; margin-top: 8px; font-size: 14px; }
+.instant-check-note.ok { color: var(--success-text, #15803d); font-weight: 600; }
+.instant-check-note.bad { color: var(--danger-text, #b91c1c); font-weight: 600; }
+.task-answer-input.is-correct { border-color: #22c55e !important; box-shadow: 0 0 0 3px rgba(34,197,94,.15); }
+.task-answer-input.is-wrong { border-color: #ef4444 !important; box-shadow: 0 0 0 3px rgba(239,68,68,.12); }
+.review-row-main-wrap { display:flex; justify-content:space-between; gap:12px; align-items:flex-start; width:100%; }
+.review-detail { margin-top:10px; padding-top:10px; border-top:1px dashed var(--border); font-size:14px; display:grid; gap:6px; }
+.review-hint { padding:10px 12px; border-radius:10px; background: var(--surface-muted, rgba(127,127,127,.08)); }
+.matrix-table td, .matrix-table th { text-align:center; vertical-align:middle; }
+.matrix-table td:first-child, .matrix-table th:first-child { text-align:left; }
+.matrix-cell { display:inline-block; min-width:52px; padding:4px 8px; border-radius:999px; font-weight:700; font-size:13px; }
+.matrix-green { background: rgba(34,197,94,.15); color:#15803d; }
+.matrix-yellow { background: rgba(245,158,11,.18); color:#b45309; }
+.matrix-red { background: rgba(239,68,68,.14); color:#b91c1c; }
+.matrix-na { background: rgba(127,127,127,.12); color: var(--text-muted); }
+[data-theme="dark"] .matrix-green { color:#4ade80; }
+[data-theme="dark"] .matrix-yellow { color:#fbbf24; }
+[data-theme="dark"] .matrix-red { color:#f87171; }
+.quick-topic-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px 10px; }
+.quick-topic-grid .check-row { margin:0; font-size:14px; }
+@media (max-width: 720px) { .quick-topic-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } .review-row-main-wrap{flex-direction:column;} }

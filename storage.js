@@ -783,7 +783,7 @@ export async function saveResult(result) {
         score: result.score,
         tab_switches: result.tabSwitches,
         status: result.status,
-        answers: JSON.stringify(result.answers || []),
+        answers: JSON.stringify({ answers: result.answers || [], questions: result.questions || [], total: result.total, gradingSource: result.gradingSource || "" }),
         event_code: result.eventCode || null,
         event_title: result.eventTitle || null,
         profile_code: result.profileCode || null,
@@ -877,6 +877,18 @@ export async function registerProfile({ name, className = "" }) {
   return profile;
 }
 
+export async function getProfiles() {
+  const sb = await initSupabase();
+  const rows = await getCodesRaw(sb);
+  const map = new Map();
+  for (const r of rows) {
+    if (!isProfileRow(r)) continue;
+    const p = profileFromRow(r);
+    if (p?.code) map.set(p.code, p);
+  }
+  return [...map.values()].sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), "ru"));
+}
+
 export async function loginProfile({ code }) {
   const normalizedCode = String(code || "").trim().toUpperCase();
   if (!isProfileCode(normalizedCode)) throw new Error("ID профиля должен состоять из 6 цифр.");
@@ -902,8 +914,10 @@ export async function getProfileHistory(profileCode) {
   }
   if (!rows.length) rows = readLocal(KEYS.results, []).filter((r) => String(r.code || "").toUpperCase() === code);
   return rows.map((doc) => {
-    let parsedAnswers = [];
-    try { parsedAnswers = typeof doc.answers === "string" ? JSON.parse(doc.answers) : (doc.answers || []); } catch { parsedAnswers = []; }
+    let parsed = [];
+    try { parsed = typeof doc.answers === "string" ? JSON.parse(doc.answers) : (doc.answers || []); } catch { parsed = []; }
+    const parsedAnswers = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.answers) ? parsed.answers : []);
+    const parsedQuestions = !Array.isArray(parsed) && parsed ? (parsed.questions || []) : [];
     return {
       id: doc.id,
       code: doc.code,
@@ -913,12 +927,13 @@ export async function getProfileHistory(profileCode) {
       finishedAt: doc.finished_at || doc.finishedAt || doc.created_at,
       durationSeconds: Number(doc.duration_seconds ?? doc.durationSeconds) || 0,
       score: Number(doc.score) || 0,
-      total: Array.isArray(parsedAnswers) ? parsedAnswers.length : 0,
+      total: Number(doc.total) || Number(parsed?.total) || (Array.isArray(parsedAnswers) ? parsedAnswers.length : 0),
       tabSwitches: Number(doc.tab_switches ?? doc.tabSwitches) || 0,
       status: doc.status || "Завершён штатно",
       eventCode: doc.event_code || doc.eventCode || "",
       eventTitle: doc.event_title || doc.eventTitle || "",
       answers: parsedAnswers,
+      questions: parsedQuestions,
     };
   }).sort((a,b)=>new Date(b.finishedAt)-new Date(a.finishedAt));
 }
@@ -959,8 +974,15 @@ export async function setEventActive(code, active) {
 export async function getResults(eventCode = "") {
   const normalizedEvent = String(eventCode || "").trim().toUpperCase();
   const mapDoc = (doc) => {
-    let parsedAnswers = [];
-    try { parsedAnswers = typeof doc.answers === "string" ? JSON.parse(doc.answers) : (doc.answers || []); } catch { parsedAnswers = []; }
+    let parsed = [];
+    let parsedQuestions = [];
+    let parsedMeta = {};
+    try { parsed = typeof doc.answers === "string" ? JSON.parse(doc.answers) : (doc.answers || []); } catch { parsed = []; }
+    let parsedAnswers = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.answers) ? parsed.answers : []);
+    if (!Array.isArray(parsed) && parsed && typeof parsed === "object") {
+      parsedQuestions = Array.isArray(parsed.questions) ? parsed.questions : [];
+      parsedMeta = parsed;
+    }
     return {
       id: doc.id,
       code: doc.code,
@@ -970,15 +992,16 @@ export async function getResults(eventCode = "") {
       finishedAt: doc.finished_at || doc.finishedAt || doc.created_at,
       durationSeconds: Number(doc.duration_seconds ?? doc.durationSeconds) || 0,
       score: Number(doc.score) || 0,
-      total: Number(doc.total) || (Array.isArray(parsedAnswers) ? parsedAnswers.length : 0),
+      total: Number(doc.total) || Number(parsedMeta.total) || (Array.isArray(parsedAnswers) ? parsedAnswers.length : 0),
       tabSwitches: Number(doc.tab_switches ?? doc.tabSwitches) || 0,
       status: doc.status || "Завершён штатно",
       answers: parsedAnswers,
+      questions: parsedQuestions,
       eventCode: doc.event_code || doc.eventCode || "",
       eventTitle: doc.event_title || doc.eventTitle || "",
       profileCode: doc.profile_code || doc.profileCode || "",
       mode: doc.mode || (doc.event_code || doc.eventCode ? "event" : "practice"),
-      gradingSource: doc.grading_source || doc.gradingSource || "",
+      gradingSource: doc.grading_source || doc.gradingSource || parsedMeta.gradingSource || "",
     };
   };
   const sb = await initSupabase();
@@ -1019,6 +1042,8 @@ function normalizeCustomTest(record) {
     prompt: String(q?.prompt || q?.text || "").trim().slice(0, 5000),
     answer: String(q?.answer ?? "").trim().slice(0, 500),
     answerType: q?.answerType === "number" ? "number" : "text",
+    hint: String(q?.hint || "").trim().slice(0, 1500),
+    sourceTask: Number(q?.sourceTask) || null,
   })) : [];
   return {
     id,
@@ -1083,7 +1108,7 @@ export async function saveCustomTest(test, { draft = false } = {}) {
   if (normalized.questions.length > 15) throw new Error("Максимум 15 вопросов.");
   if (!normalized.title.trim()) throw new Error("Введите название теста.");
   if (!draft) {
-    if (normalized.questions.length < 5) throw new Error("Добавьте минимум 5 вопросов.");
+    if (normalized.questions.length < 1) throw new Error("Добавьте хотя бы 1 вопрос.");
     if (normalized.questions.some((q) => !q.prompt.trim() || !q.answer.trim())) throw new Error("Заполните текст и ответ для каждого вопроса.");
   }
 
@@ -1265,12 +1290,14 @@ function normalizeGeneratedQuestion(q, i) {
   const answer = String(q?.answer ?? q?.correctAnswer ?? "").trim().slice(0, 500);
   const prompt = String(q?.prompt ?? q?.text ?? q?.question ?? "").trim().slice(0, 5000);
   const title = String(q?.title || `Вопрос ${i + 1}`).trim().slice(0, 200) || `Вопрос ${i + 1}`;
+  const hint = String(q?.hint ?? q?.help ?? q?.explanation ?? "").trim().slice(0, 1500);
   return {
     number: i + 1,
     title,
     prompt,
     answer,
     answerType,
+    hint,
     source: "ai",
   };
 }
@@ -1298,9 +1325,10 @@ export async function generateAiQuestions({ title = "Тест по информ�
     "Запрещено: ЕГЭ, SQL, базы данных, IP/маски ЕГЭ, нейросети, ООП, сложные алгоритмы, темы 10-11 класса, университетские темы.",
     "Каждый ответ должен быть однозначным: число, слово, последовательность символов — как в бланке ОГЭ.",
     "Верни ТОЛЬКО JSON-массив без markdown.",
-    'Формат объекта: {"title":"ОГЭ №X. Краткое название","prompt":"текст задания","answer":"правильный ответ","answerType":"text|number"}.',
+    'Формат объекта: {"title":"ОГЭ №X. Краткое название","prompt":"текст задания","answer":"правильный ответ","answerType":"text|number","hint":"2-3 шага решения без готового ответа"}.',
     "prompt может содержать простой HTML (<br>, <b>, <code>, <pre>, <table>, <tr>, <td>, <th>); не используй script/style.",
     "answerType=number только если ответ - число.",
+    "hint обязателен: 2-3 коротких шага, как решать, без выдачи готового ответа.",
   ].join("\n");
   const arr = await askGeminiJson(prompt, {
     system: "Ты методист и составитель заданий ОГЭ по информатике (9 класс, ФИПИ). Генерируй только реальные типы ОГЭ 1-12. Отвечай только валидным JSON-массивом.",

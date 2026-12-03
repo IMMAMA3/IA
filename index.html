@@ -9,8 +9,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=20261127x">
-  <script type="module" src="app.js?v=20261127x"></script>
+  <link rel="stylesheet" href="style.css?v=20261128a">
+  <script type="module" src="app.js?v=20261128a"></script>
 </head>
 <body>
   <div class="glow-bg" aria-hidden="true">
@@ -135,6 +135,24 @@
                     <button class="button button-primary" type="button" id="start-practice-btn">Обычный вариант</button>
                     <button class="button button-ghost" type="button" id="start-ai-practice-btn">Вариант от ИИ</button>
                   </div>
+                </div>
+                <div class="profile-action-card">
+                  <h4>Отработка темы урока</h4>
+                  <p class="form-note">5 однотипных заданий по одному номеру ОГЭ.</p>
+                  <div class="form-group" style="margin-bottom:10px">
+                    <label for="topic-practice-select">Номер задания</label>
+                    <select id="topic-practice-select" class="task-answer-input" style="max-width:100%">
+                      <option value="1">№1 — Вес текста (Unicode)</option>
+                      <option value="2">№2 — Шифр/декодирование</option>
+                      <option value="3">№3 — Логические выражения</option>
+                      <option value="4">№4 — Графы/кратчайший путь</option>
+                      <option value="6">№6 — Условный оператор</option>
+                      <option value="7">№7 — Адрес в Интернете</option>
+                      <option value="8">№8 — Поисковые запросы</option>
+                      <option value="10">№10 — Системы счисления</option>
+                    </select>
+                  </div>
+                  <button class="button button-primary button-wide" type="button" id="start-topic-practice-btn">Отработать тему</button>
                 </div>
                 <div class="profile-action-card">
                   <h4>Событие / тест</h4>

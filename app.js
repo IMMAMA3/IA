@@ -1,4 +1,4 @@
-import { createExam, normalizeAnswer, isAnswerCorrect } from "./generators.js?v=20261127x";
+import { createExam, createTopicPractice, createMixedPractice, TASK_META, ANSWER_COLUMNS, normalizeAnswer, isAnswerCorrect } from "./generators.js?v=20261128a";
 import {
   getActiveCodes,
   createStudentCodes,
@@ -23,6 +23,7 @@ import {
   registerProfile,
   loginProfile,
   getProfileHistory,
+  getProfiles,
   getEvents,
   createEvent,
   getCustomTests,
@@ -35,7 +36,7 @@ import {
   askGeminiJson,
   generateAiQuestions,
   gradeAnswersWithAi,
-} from "./storage.js?v=20261127x";
+} from "./storage.js?v=20261128a";
 
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => Array.from(document.querySelectorAll(selector));
@@ -160,7 +161,7 @@ function bindProfileDashboard() {
     btn.disabled = true;
     try {
       if (!studentProfile?.code) throw new Error("Сначала войдите в профиль.");
-      const created = await startExam({ code: studentProfile.code, questions: createExam(), profile: studentProfile });
+      const created = await startExam({ code: studentProfile.code, questions: createExam(), profile: studentProfile, mode: "practice" });
       session = created;
       currentIndex = 0;
       activateExam();
@@ -168,6 +169,27 @@ function bindProfileDashboard() {
       err.textContent = e.message || "Не удалось начать тренировку.";
     } finally {
       btn.disabled = false;
+    }
+  });
+
+  $("#start-topic-practice-btn")?.addEventListener("click", async () => {
+    const err = $("#profile-event-error");
+    err.textContent = "";
+    const btn = $("#start-topic-practice-btn");
+    const prev = btn?.textContent;
+    if (btn) { btn.disabled = true; btn.textContent = "Загрузка..."; }
+    try {
+      if (!studentProfile?.code) throw new Error("Сначала войдите в профиль.");
+      const num = Number($("#topic-practice-select")?.value || 1);
+      const questions = createTopicPractice(num, 5);
+      const created = await startExam({ code: studentProfile.code, questions, profile: studentProfile, mode: "practice" });
+      session = created;
+      currentIndex = 0;
+      activateExam();
+    } catch (e) {
+      err.textContent = e.message || "Не удалось начать отработку темы.";
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = prev || "Отработать тему"; }
     }
   });
 
@@ -187,7 +209,7 @@ function bindProfileDashboard() {
         count: 8,
         topic,
       });
-      const created = await startExam({ code: studentProfile.code, questions, profile: studentProfile });
+      const created = await startExam({ code: studentProfile.code, questions, profile: studentProfile, mode: "practice" });
       session = created;
       currentIndex = 0;
       activateExam();
@@ -256,14 +278,18 @@ async function renderProfileHistory() {
       box.innerHTML = `<div class="empty-note">Попыток пока нет.</div>`;
       return;
     }
-    box.innerHTML = history.slice(0, 8).map((r) => `
+    box.innerHTML = history.slice(0, 8).map((r) => {
+      const total = r.total || (r.answers?.length || 0) || 8;
+      const g = getOgeGrade(r.score, total);
+      return `
       <div class="history-row">
         <div>
-          <b>${r.score}/${r.total || (r.answers?.length||0) || 8}</b> <span class="muted">· ${escapeHtml(new Date(r.finishedAt).toLocaleString("ru-RU"))}</span>
-          <div class="muted small">${r.eventCode ? `Событие: ${escapeHtml(r.eventTitle || r.eventCode)}` : "Тренировка"}</div>
+          <b>${r.score}/${total}</b> <span class="status-badge ${g.tone === "danger" ? "forced" : "completed"}">${escapeHtml(g.label)}</span>
+          <div class="muted small">${escapeHtml(new Date(r.finishedAt).toLocaleString("ru-RU"))} · ${r.eventCode ? `Событие: ${escapeHtml(r.eventTitle || r.eventCode)}` : "Тренировка"}</div>
         </div>
         <span class="status-badge ${String(r.status).includes("Принуд") ? "forced" : "completed"}">${escapeHtml(r.status)}</span>
-      </div>`).join("");
+      </div>`;
+    }).join("");
   } catch {
     box.innerHTML = `<div class="empty-note">Не удалось загрузить историю.</div>`;
   }
@@ -365,19 +391,29 @@ function renderExam() {
         <h2 class="task-title">${escapeHtml(question.title)}</h2>
         <div class="task-prompt">${question.prompt}</div>
 
+        ${session.mode === "practice" && question.hint ? `
+        <div class="hint-block">
+          <button class="button button-ghost button-compact hint-toggle" type="button" id="hint-toggle">💡 Подсказка: как это решать?</button>
+          <div class="hint-content hidden" id="hint-content">${question.hint}</div>
+        </div>` : ""}
+
         <div class="task-answer-box">
           <label for="answer-input">Ответ на задание</label>
-          <input
-            id="answer-input"
-            class="task-answer-input"
-            type="${inputType}"
-            inputmode="${inputType === "number" ? "numeric" : "text"}"
-            autocomplete="off"
-            spellcheck="false"
-            value="${escapeHtml(session.answers[question.number] ?? "")}"
-            placeholder="Введите ответ"
-            aria-label="Ответ на задание ${question.number}"
-          >
+          <div class="answer-row">
+            <input
+              id="answer-input"
+              class="task-answer-input"
+              type="${inputType}"
+              inputmode="${inputType === "number" ? "numeric" : "text"}"
+              autocomplete="off"
+              spellcheck="false"
+              value="${escapeHtml(session.answers[question.number] ?? "")}"
+              placeholder="Введите ответ"
+              aria-label="Ответ на задание ${question.number}"
+            >
+            ${session.mode === "practice" ? `<button class="button button-ghost" type="button" id="check-answer-btn">Проверить ответ</button>` : ""}
+          </div>
+          <p id="instant-check-note" class="instant-check-note" aria-live="polite"></p>
         </div>
 
         <div class="task-nav-buttons">
@@ -450,6 +486,30 @@ function renderExam() {
     }
   });
   $("#finish-exam").addEventListener("click", confirmFinish);
+
+  $("#hint-toggle")?.addEventListener("click", () => {
+    $("#hint-content")?.classList.toggle("hidden");
+  });
+
+  $("#check-answer-btn")?.addEventListener("click", async () => {
+    if (!session || examFinished) return;
+    const q = session.questions[currentIndex];
+    const val = String(session.answers[q.number] ?? "");
+    const ok = isAnswerCorrect(val, q.answer);
+    const note = $("#instant-check-note");
+    const input = $("#answer-input");
+    if (input) {
+      input.classList.toggle("is-correct", ok);
+      input.classList.toggle("is-wrong", !ok && val.trim() !== "");
+      if (val.trim() === "") { input.classList.remove("is-correct","is-wrong"); }
+    }
+    if (note) {
+      if (!val.trim()) { note.textContent = "Введите ответ."; note.className = "instant-check-note"; }
+      else if (ok) { note.textContent = "Верно!"; note.className = "instant-check-note ok"; }
+      else { note.textContent = "Пока неверно. Попробуй ещё раз или открой подсказку."; note.className = "instant-check-note bad"; }
+    }
+    await saveAnswers(session.answers);
+  });
 }
 
 async function persistIndex() {
@@ -561,6 +621,10 @@ async function finishExam(status) {
     gradingNote = "ИИ-проверка недоступна, использована локальная проверка.";
   }
 
+  const enrichedAnswers = checked.map((item) => {
+    const q = session.questions.find((x) => Number(x.number) === Number(item.number)) || {};
+    return { ...item, correctAnswer: String(q.answer ?? ""), hint: String(q.hint ?? "") };
+  });
   const result = {
     id: session.id,
     code: session.code,
@@ -573,13 +637,14 @@ async function finishExam(status) {
     startedAt: new Date(session.startedAt).toISOString(),
     finishedAt: new Date().toISOString(),
     durationSeconds: Math.max(0, Math.floor((Date.now() - session.startedAt) / 1000)),
-    score: checked.filter((item) => item.correct).length,
-    total: checked.length,
+    score: enrichedAnswers.filter((item) => item.correct).length,
+    total: enrichedAnswers.length,
     tabSwitches: session.tabSwitches || 0,
     status,
     gradingSource,
     gradingNote,
-    answers: checked,
+    answers: enrichedAnswers,
+    questions: session.questions.map((q) => ({ number: q.number, title: q.title, answer: q.answer, hint: q.hint || "", sourceTask: q.sourceTask || q.number })),
   };
 
   await saveResult(result);
@@ -594,20 +659,32 @@ function formatDuration(seconds) {
   return `${minutes} мин ${String(seconds % 60).padStart(2, "0")} сек`;
 }
 
+function getOgeGrade(score, total) {
+  const t = Number(total) || 0;
+  const s = Number(score) || 0;
+  if (t <= 8) {
+    if (s <= 2) return { label: "Не сдал (ниже порога)", tone: "danger", short: "2" };
+    if (s <= 4) return { label: "Порог пройден (оценка 3)", tone: "warn", short: "3" };
+    if (s <= 6) return { label: "Уверенная 4", tone: "success", short: "4" };
+    return { label: "Отлично (5)", tone: "success", short: "5" };
+  }
+  const pct = t ? s / t : 0;
+  if (pct < 0.3) return { label: "Ниже порога", tone: "danger", short: "2" };
+  if (pct < 0.5) return { label: "Порог", tone: "warn", short: "3" };
+  if (pct < 0.75) return { label: "Хорошо", tone: "success", short: "4" };
+  return { label: "Отлично", tone: "success", short: "5" };
+}
+
 function showResult(result) {
   showView("result-view");
   const totalQ = Number(result.total) || (result.answers || []).length || 0;
   const correctCount = (result.answers || []).filter((a) => a.correct).length;
   const wrongCount = Math.max(0, totalQ - correctCount);
-  const pct = totalQ ? correctCount / totalQ : 0;
-  const grade =
-    pct >= 0.85 ? "Отлично" :
-    pct >= 0.65 ? "Хорошо" :
-    pct >= 0.45 ? "Удовлетворительно" :
-    "Нужно повторить";
-  const gradeTone = pct >= 0.65 ? "success" : pct >= 0.45 ? "warn" : "danger";
+  const gradeInfo = getOgeGrade(correctCount, totalQ);
   const gradingLabel = result.gradingSource === "ai" ? "Проверено ИИ" : "Локальная проверка";
 
+  const answerByNum = Object.fromEntries((result.answers || []).map((a) => [Number(a.number), a]));
+  const questions = (result.questions || []).length ? result.questions : (result.answers || []);
   $("#result-view").innerHTML = `
     <div class="card result-card">
       <div class="result-header">
@@ -618,7 +695,7 @@ function showResult(result) {
 
       <div class="result-score-banner">
         <div class="result-big-number">${correctCount}<small> / ${totalQ}</small></div>
-        <div class="result-grade" data-tone="${gradeTone}">${grade}</div>
+        <div class="result-grade" data-tone="${gradeInfo.tone}">${escapeHtml(gradeInfo.label)}</div>
       </div>
 
       <div class="result-details-grid">
@@ -627,17 +704,26 @@ function showResult(result) {
         <div class="result-detail-box"><span>Время</span><b>${formatDuration(result.durationSeconds)}</b></div>
       </div>
 
-      <h3 class="section-title">Разбор</h3>
+      <h3 class="section-title">Разбор и работа над ошибками</h3>
       <div class="review-list">
-        ${(result.answers || []).map((item) => `
+        ${(result.answers || []).map((item) => {
+          const q = (result.questions || []).find((x) => Number(x.number) === Number(item.number)) || {};
+          const hint = q.hint || item.hint || "";
+          const correctAnswer = q.answer ?? item.correctAnswer ?? "";
+          return `
           <div class="review-row ${item.correct ? "correct" : "wrong"}">
-            <span class="review-row-main"><span class="review-num">№${item.number}</span><b>${escapeHtml(item.title || "")}</b></span>
-            <span class="review-status-tag">
-              ${item.correct
-                ? '<span>Верно</span>'
-                : '<span>Неверно</span>'}
-            </span>
-          </div>`).join("")}
+            <div class="review-row-main-wrap">
+              <span class="review-row-main"><span class="review-num">№${item.number}</span><b>${escapeHtml(item.title || "")}</b></span>
+              <span class="review-status-tag">${item.correct ? "<span>Верно</span>" : "<span>Неверно</span>"}</span>
+            </div>
+            ${!item.correct ? `
+              <div class="review-detail">
+                <div><span class="muted">Ваш ответ:</span> <b>${escapeHtml(item.answer || "—")}</b></div>
+                <div><span class="muted">Правильный ответ:</span> <b>${escapeHtml(String(correctAnswer || "—"))}</b></div>
+                ${hint ? `<div class="review-hint"><span class="muted">Как нужно было решать:</span><div>${hint}</div></div>` : ""}
+              </div>` : ""}
+          </div>`;
+        }).join("")}
       </div>
 
       <div class="result-actions">
@@ -792,10 +878,12 @@ async function renderTeacher() {
   const [events, customTests] = await Promise.all([getEvents(), getCustomTests()]);
   const selectedEventCode = window.__selectedEventCode || (events[0]?.code || customTests[0]?.code || "");
   window.__selectedEventCode = selectedEventCode;
-  const [allCodes, results, teachers] = await Promise.all([
+  const [allCodes, results, teachers, profiles, allResults] = await Promise.all([
     getActiveCodes(selectedEventCode),
     getResults(selectedEventCode),
     staffActor.role === "admin" ? getTeachers() : Promise.resolve([]),
+    getProfiles(),
+    getResults(""),
   ]);
   const selectedCustomTest = customTests.find((t) => t.code === selectedEventCode) || null;
   const activeCodes = allCodes.filter((c) => !c.used);
@@ -895,6 +983,34 @@ async function renderTeacher() {
         </div>
       </section>` : ""}
 
+      <section class="task-stats-panel" aria-label="Матрица готовности класса">
+        <div class="panel-head">
+          <div>
+            <h3 class="panel-title">Матрица готовности класса (Светофор ОГЭ)</h3>
+            <p class="panel-subtitle">Процент правильных решений по номерам ОГЭ для каждого профиля.</p>
+          </div>
+        </div>
+        ${profiles.length ? `<div class="table-responsive"><table class="table-results matrix-table">
+          <thead><tr><th>Ученик</th>${ANSWER_COLUMNS.map((n)=>`<th>№${n}</th>`).join("")}</tr></thead>
+          <tbody>
+            ${profiles.map((p) => {
+              const byTask = {};
+              for (const n of ANSWER_COLUMNS) byTask[n] = { ok: 0, total: 0 };
+              for (const r of allResults.filter((x) => String(x.profileCode||x.code||"").toUpperCase() === p.code || String(x.code||"").toUpperCase() === p.code)) {
+                for (const a of (r.answers || [])) {
+                  const q = (r.questions || []).find((qq)=>Number(qq.number)===Number(a.number)) || {};
+                  const taskNum = Number(q.sourceTask || a.sourceTask || a.number);
+                  if (!byTask[taskNum]) continue;
+                  byTask[taskNum].total += 1;
+                  if (a.correct) byTask[taskNum].ok += 1;
+                }
+              }
+              return `<tr><td><b>${escapeHtml(p.name)}</b><div class="muted small">${escapeHtml(p.className||"")}</div></td>${ANSWER_COLUMNS.map((n)=>{ const s=byTask[n]; const pct=s.total?Math.round((s.ok/s.total)*100):null; const cls=pct==null?"matrix-na":pct>=80?"matrix-green":pct>=50?"matrix-yellow":"matrix-red"; return `<td><span class="matrix-cell ${cls}">${pct==null?"—":pct+"%"}</span></td>`; }).join("")}</tr>`;
+            }).join("")}
+          </tbody>
+        </table></div>` : `<div class="empty-note">Нет профилей учеников.</div>`}
+      </section>
+
       <div class="teacher-main-grid">
         <div class="teacher-sidebar">
           <div class="card">
@@ -928,6 +1044,24 @@ async function renderTeacher() {
             <div class="sidebar-actions" style="gap:8px;display:flex;flex-wrap:wrap">
               <button class="button button-primary" type="button" id="btn-create-event">Создать событие</button>
               <button class="button button-ghost" type="button" id="btn-create-test">Создать тест</button>
+            </div>
+            <div class="sidebar-section" style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border)">
+              <div class="card-block-head"><h3 style="margin:0 0 6px">Пятиминутка по теме урока</h3><p class="panel-subtitle">Быстрый тест по 1-2 номерам ОГЭ.</p></div>
+              <div class="form-group">
+                <label>Номера ОГЭ</label>
+                <div class="quick-topic-grid">
+                  ${ANSWER_COLUMNS.map((n)=>`<label class="check-row"><input type="checkbox" class="quick-topic-num" value="${n}"> <span>№${n}</span></label>`).join("")}
+                </div>
+              </div>
+              <div class="form-group">
+                <label for="quick-topic-count">Задач на номер</label>
+                <select id="quick-topic-count" class="task-answer-input" style="max-width:100%">
+                  <option value="2">2</option><option value="3" selected>3</option><option value="4">4</option><option value="5">5</option>
+                </select>
+              </div>
+              <div class="sidebar-actions">
+                <button class="button button-primary" type="button" id="btn-create-quick-topic">Создать пятиминутку</button>
+              </div>
             </div>
             <div class="form-group" style="margin-top:12px">
               <label for="event-select">Активное событие/тест</label>
@@ -1310,6 +1444,24 @@ async function renderTeacher() {
       window.__selectedEventCode = test.code;
       await renderTeacher();
     } catch (err) { alert(err.message || "Не удалось создать тест."); }
+  });
+
+  $("#btn-create-quick-topic")?.addEventListener("click", async () => {
+    const nums = Array.from(document.querySelectorAll(".quick-topic-num:checked")).map((x) => Number(x.value)).filter(Boolean);
+    if (nums.length < 1 || nums.length > 2) { alert("Выберите 1 или 2 номера ОГЭ."); return; }
+    const countPer = Math.min(5, Math.max(1, Number($("#quick-topic-count")?.value || 3)));
+    const titleBase = $("#event-title").value.trim() || `Пятиминутка №${nums.join(", №")}`;
+    try {
+      const questions = createMixedPractice(nums, countPer);
+      const code = makeTestCode();
+      const test = await saveCustomTest({
+        code, title: titleBase, owner: staffActor.name, active: true, questions,
+      });
+      window.__selectedEventCode = test.code;
+      await renderTeacher();
+      modal(`<h2>Пятиминутка создана</h2><p><b>${escapeHtml(test.title)}</b></p><p>ID: <code style="font-size:20px;font-weight:700">${escapeHtml(test.code)}</code></p><div class="modal-actions"><button class="button button-primary" type="button" id="modal-ok">ОК</button></div>`);
+      $("#modal-ok")?.addEventListener("click", clearModal);
+    } catch (err) { alert(err.message || "Не удалось создать пятиминутку."); }
   });
 
   $("#btn-add-question")?.addEventListener("click", async () => {

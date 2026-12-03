@@ -42,6 +42,7 @@ function generateTask1() {
     prompt: `В кодировке Unicode каждый символ кодируется 16 битами.<br>Ученица написала текст (в нём нет лишних пробелов):<br><br>«Ученики моего класса: ${escapeHtmlPrompt(textList)}».<br><br>Ученица удалила из списка имя одного ученика, а также лишние запятую и пробел — два пробела не должны идти подряд.<br>При этом размер нового предложения в данной кодировке оказался на <b>${savedText}</b> меньше, чем размер исходного предложения. Напишите в ответе имя удалённого ученика.`,
     answer: removed,
     answerType: "text",
+    hint: "1) Переведи «сэкономленное» в байты: 1 байт = 8 бит, в Unicode 1 символ = 2 байта (16 бит).<br>2) Подели байты на 2 — получишь, сколько символов удалили.<br>3) Из этого числа вычти 2 символа (запятая и пробел) — останется длина имени.",
   };
 }
 
@@ -90,6 +91,7 @@ function generateTask2() {
     prompt: `От разведчика была получена радиограмма:<br><code class="sequence">${displayEncoded}</code><br><br>В этой радиограмме содержится последовательность букв, в которой встречаются только буквы из таблицы. Разделители букв были утрачены.<br>${table}<br>Расшифруйте радиограмму. Запишите в ответе расшифрованную последовательность букв.`,
     answer: wordArr.join(""),
     answerType: "text",
+    hint: "1) Иди по сигналу слева направо и подбирай код из таблицы, который совпадает с началом оставшейся строки.<br>2) Когда нашёл букву — запиши её и убери использованные символы.<br>3) Повторяй, пока строка не закончится. Проверь, что каждая буква есть в таблице.",
   };
 }
 
@@ -120,6 +122,7 @@ function generateTask3() {
     prompt: `Напишите наименьшее натуральное число <i>x</i>, для которого ложно высказывание:<br><code>(x &gt; 3) ИЛИ НЕ ((x &lt; 4) И (x &gt; 2))</code>.`,
     answer: "3",
     answerType: "number",
+    hint: "1) «Ложно» для ИЛИ значит: обе части ложны.<br>2) Первая часть ложна, когда x ≤ 3. Вторая «НЕ(...)» ложна, когда скобка истинна.<br>3) Скобка истинна, когда x < 4 И x > 2. Найди наименьшее натуральное x, подходящее всем условиям.",
   };
 }
 
@@ -233,6 +236,7 @@ else:
       prompt: `Была написана программа, приведённая ниже на трёх языках программирования.<br>${code}<br>Было проведено 9 запусков программы, при которых в качестве значений переменных <i>s</i> и <i>t</i> вводились следующие пары чисел:<br><code class="sequence">${escapeHtmlPrompt(pairsText)}</code><br><br>Укажите наибольшее целое значение параметра <i>A</i>, при котором для указанных входных данных программа напечатает «NO» ровно <b>${targetNo}</b> раз.`,
       answer: String(ans),
       answerType: "number",
+      hint: "1) Определи условие: при каком сравнении с A программа печатает YES/NO.<br>2) Для каждой пары (s,t) выясни, при каких A будет NO.<br>3) Подбери наибольшее целое A, чтобы NO получилось ровно нужное число раз.",
     };
   }
   // fallback
@@ -248,6 +252,7 @@ else:
     print("NO")</pre>Было проведено 9 запусков: (13, 2); (11, 12); (-12, 12); (2, -2); (-10, -10); (6, -5); (2, 8); (9, 10); (1, 13).<br><br>Укажите наибольшее целое значение параметра <i>A</i>, при котором программа напечатает «NO» ровно 5 раз.`,
     answer: "2",
     answerType: "number",
+    hint: "1) NO бывает, когда условие ложно: (s > A) ложно И (t > 12) ложно.<br>2) Для каждой пары проверь t>12 и определи, при каких A будет s>A ложно.<br>3) Найди наибольшее целое A, дающее ровно 5 раз NO.",
   };
 }
 
@@ -277,6 +282,7 @@ function generateTask7() {
     prompt: `Доступ к файлу <b>${escapeHtmlPrompt(fileName)}.${escapeHtmlPrompt(ext)}</b>, находящемуся на сервере <b>${escapeHtmlPrompt(server)}</b>, осуществляется по протоколу <b>${escapeHtmlPrompt(protocol)}</b>. Фрагменты адреса файла закодированы цифрами от 1 до 7. Запишите последовательность этих цифр, кодирующую адрес указанного файла в сети Интернет.<br>${list}`,
     answer: answerSeq,
     answerType: "text",
+    hint: "1) Собери адрес по шаблону: протокол + :// + сервер + / + имя файла + .расширение.<br>2) Найди номер каждого фрагмента в списке.<br>3) Запиши номера в порядке сборки адреса (без пробелов).",
   };
 }
 
@@ -307,6 +313,7 @@ function generateTask8() {
       prompt: `В языке запросов поискового сервера для обозначения логической операции «ИЛИ» используется символ «|», а для обозначения логической операции «И» — символ «&amp;».<br>В таблице приведены запросы и количество найденных по ним страниц некоторого сегмента сети Интернет.<br>${table}<br>Какое количество страниц (в тысячах) будет найдено по запросу <code>${escapeHtmlPrompt(A)} &amp; ${escapeHtmlPrompt(C)}</code>?<br>Считается, что все запросы выполнялись практически одновременно, так что набор страниц, содержащих все искомые слова, не изменялся за время выполнения запросов.`,
       answer: String(ds),
       answerType: "number",
+      hint: "1) Используй формулу кругов Эйлера: N(A&(B|C)) = N(A&B) + N(A&C) − N(A&B&C).<br>2) Подставь известные значения из таблицы.<br>3) Вырази N(A&C) и посчитай.",
     };
   }
   return {
@@ -315,6 +322,7 @@ function generateTask8() {
     prompt: `В языке запросов поискового сервера для обозначения логической операции «ИЛИ» используется символ «|», а для обозначения логической операции «И» — символ «&amp;».<br><div class="table-scroll"><table class="data-table"><thead><tr><th>Запрос</th><th>Найдено страниц (в тысячах)</th></tr></thead><tbody><tr><td><code>Динамо &amp; (Зенит | Спартак)</code></td><td>840</td></tr><tr><td><code>Динамо &amp; Зенит</code></td><td>530</td></tr><tr><td><code>Динамо &amp; Зенит &amp; Спартак</code></td><td>130</td></tr></tbody></table></div>Какое количество страниц (в тысячах) будет найдено по запросу <code>Динамо &amp; Спартак</code>?`,
     answer: "440",
     answerType: "number",
+    hint: "1) Формула: N(A&(B|C)) = N(A&B) + N(A&C) − N(A&B&C).<br>2) Подставь числа: 840 = 530 + N(A&C) − 130.<br>3) Найди N(A&C).",
   };
 }
 
@@ -338,6 +346,7 @@ function generateTask10() {
       prompt: `Среди приведённых ниже трёх чисел, записанных в различных системах счисления, найдите их сумму и запишите её в ответе в десятичной системе счисления. В ответе запишите только число, основание системы счисления указывать не нужно.<br><code class="sequence">${expr}</code>`,
       answer: String(ans),
       answerType: "number",
+      hint: "1) Переведи каждое число в десятичную систему (умножай цифры на степени основания справа налево, начиная с 0).<br>2) Сложи полученные десятичные значения.<br>3) Запиши только сумму.",
     };
   }
   return {
@@ -346,15 +355,66 @@ function generateTask10() {
     prompt: `Среди приведённых ниже трёх чисел, записанных в различных системах счисления, найдите их сумму и запишите её в ответе в десятичной системе счисления.<br><code class="sequence">110111₂ + 1101₈ + 110₁₆</code>`,
     answer: "400",
     answerType: "number",
+    hint: "1) Переведи каждое число в десятичную систему.<br>2) Сложи три десятичных числа.<br>3) Запиши только сумму.",
   };
 }
 
 export const ANSWER_COLUMNS = [1, 2, 3, 4, 6, 7, 8, 10];
 
+export const TASK_META = {
+  1: { number: 1, label: "№1 — Вес текста (Unicode)" },
+  2: { number: 2, label: "№2 — Шифр/декодирование" },
+  3: { number: 3, label: "№3 — Логические выражения" },
+  4: { number: 4, label: "№4 — Графы/кратчайший путь" },
+  6: { number: 6, label: "№6 — Условный оператор" },
+  7: { number: 7, label: "№7 — Адрес в Интернете" },
+  8: { number: 8, label: "№8 — Поисковые запросы" },
+  10:{ number: 10, label:"№10 — Системы счисления" },
+};
+
+const factoryByNumber = {
+  1: generateTask1,
+  2: generateTask2,
+  3: generateTask3,
+  4: generateTask4,
+  6: generateTask6,
+  7: generateTask7,
+  8: generateTask8,
+  10: generateTask10,
+};
+
 const factories = [generateTask1, generateTask2, generateTask3, generateTask4, generateTask6, generateTask7, generateTask8, generateTask10];
 
 export function createExam() {
   return factories.map((fn) => fn()).sort((a, b) => a.number - b.number);
+}
+
+export function createTopicPractice(taskNumber, count = 5) {
+  const n = Number(taskNumber);
+  const fn = factoryByNumber[n];
+  if (!fn) throw new Error("Неизвестный номер задания.");
+  const total = Math.min(10, Math.max(1, Number(count) || 5));
+  return Array.from({ length: total }, (_, i) => {
+    const q = fn();
+    return { ...q, number: i + 1, sourceTask: n, title: `${q.title} (№${n})` };
+  });
+}
+
+export function createMixedPractice(taskNumbers = [], countPerTask = 2) {
+  const nums = (Array.isArray(taskNumbers) ? taskNumbers : [taskNumbers])
+    .map((n) => Number(n))
+    .filter((n) => factoryByNumber[n]);
+  if (!nums.length) throw new Error("Выберите номера заданий.");
+  const per = Math.min(5, Math.max(1, Number(countPerTask) || 2));
+  const questions = [];
+  for (const n of nums) {
+    const fn = factoryByNumber[n];
+    for (let i = 0; i < per; i += 1) {
+      const q = fn();
+      questions.push({ ...q, sourceTask: n, title: `${q.title} (№${n})` });
+    }
+  }
+  return questions.slice(0, 15).map((q, i) => ({ ...q, number: i + 1 }));
 }
 
 function normalizeText(s) {
