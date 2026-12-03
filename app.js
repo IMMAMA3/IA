@@ -1,4 +1,4 @@
-import { createExam, createTopicPractice, createMixedPractice, TASK_META, ANSWER_COLUMNS, normalizeAnswer, isAnswerCorrect } from "./generators.js?v=20261128a";
+import { createExam, createTopicPractice, createMixedPractice, TASK_META, ANSWER_COLUMNS, normalizeAnswer, isAnswerCorrect } from "./generators.js?v=20261128b";
 import {
   getActiveCodes,
   createStudentCodes,
@@ -13,6 +13,8 @@ import {
   getSavedTheme,
   saveTheme,
   initSupabase,
+  isUsingCloud,
+  getSupabaseStatus,
   authenticateStaff,
   getStaffSession,
   clearStaffSession,
@@ -24,8 +26,11 @@ import {
   loginProfile,
   getProfileHistory,
   getProfiles,
+  deleteProfile,
+  resetProfileResults,
   getEvents,
   createEvent,
+  setEventActive,
   getCustomTests,
   saveCustomTest,
   deleteCustomTest,
@@ -36,7 +41,7 @@ import {
   askGeminiJson,
   generateAiQuestions,
   gradeAnswersWithAi,
-} from "./storage.js?v=20261128a";
+} from "./storage.js?v=20261128b";
 
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => Array.from(document.querySelectorAll(selector));
@@ -67,6 +72,10 @@ function showView(id) {
     const el = $(`#${view}`);
     if (el) el.classList.toggle("hidden", view !== id);
   });
+  document.body.classList.toggle("view-login", id === "login-view");
+  document.body.classList.toggle("view-exam", id === "exam-view");
+  document.body.classList.toggle("view-result", id === "result-view");
+  document.body.classList.toggle("view-teacher", id === "teacher-view");
 }
 
 function modal(content) {
@@ -121,6 +130,7 @@ async function initialize() {
   } catch (err) {
     console.warn("Init Supabase failed:", err);
   }
+  renderSyncStatus();
 
   try {
     const saved = await Promise.race([
@@ -252,14 +262,56 @@ function bindLoginModeSwitch() {
   $$("#login-mode-switch [data-mode]").forEach((btn) => btn.addEventListener("click", () => setLoginMode(btn.dataset.mode)));
 }
 
+function renderSyncStatus() {
+  const el = $("#sync-status");
+  if (!el) return;
+  const st = getSupabaseStatus();
+  if (st.ready) { el.textContent = "Облако"; el.className = "sync-pill ok"; }
+  else { el.textContent = "Локально"; el.className = "sync-pill local"; el.title = st.error || "Supabase недоступен"; }
+}
+
+async function loadActiveEventsForStudent() {
+  const box = $("#active-events-list");
+  if (!box) return;
+  box.innerHTML = `<div class="empty-note">Загрузка...</div>`;
+  try {
+    const [events, tests] = await Promise.all([getEvents(), getCustomTests()]);
+    const items = [
+      ...(events || []).filter((e) => e.active !== false).map((e) => ({ code: e.code, title: e.title, type: "Событие" })),
+      ...(tests || []).filter((t) => t.active !== false).map((t) => ({ code: t.code, title: t.title, type: "Тест" })),
+    ].sort((a,b)=>String(a.title||"").localeCompare(String(b.title||""), "ru"));
+    if (!items.length) { box.innerHTML = `<div class="empty-note">Активных заданий от учителя сейчас нет.</div>`; return; }
+    box.innerHTML = items.map((it) => `
+      <div class="active-event-row">
+        <div class="active-event-info">
+          <b>${escapeHtml(it.title || it.code)}</b>
+          <span class="muted small">${escapeHtml(it.type)} · ${escapeHtml(it.code)}</span>
+        </div>
+        <button class="button button-primary button-compact" type="button" data-join-code="${escapeHtml(it.code)}">▶ Выполнить задание</button>
+      </div>`).join("");
+    box.querySelectorAll("[data-join-code]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const code = btn.getAttribute("data-join-code");
+        const input = $("#profile-event-code");
+        if (input) input.value = code;
+        $("#start-event-btn")?.click();
+      });
+    });
+  } catch {
+    box.innerHTML = `<div class="empty-note">Не удалось загрузить задания.</div>`;
+  }
+}
+
 function showProfileDashboard() {
   const logged = !!studentProfile?.code;
-  $("#login-form")?.classList.toggle("hidden", logged);
+  $("#auth-landing")?.classList.toggle("hidden", logged);
   $("#profile-dashboard")?.classList.toggle("hidden", !logged);
+  document.body.classList.toggle("is-logged-in", logged);
   if (logged) {
     $("#profile-greeting").textContent = studentProfile.name || "Ученик";
-    const meta = [studentProfile.className, `ID ${studentProfile.code}`].filter(Boolean).join(" · ");
+    const meta = [studentProfile.className ? `Класс ${studentProfile.className}` : null, `ID: ${studentProfile.code}`].filter(Boolean).join(" · ");
     $("#profile-meta").textContent = meta;
+    loadActiveEventsForStudent();
   }
   renderProfileHistory();
 }
@@ -274,22 +326,25 @@ async function renderProfileHistory() {
   box.innerHTML = `<div class="empty-note">Загрузка истории...</div>`;
   try {
     const history = await getProfileHistory(studentProfile.code);
+    const statEl = $("#profile-stats");
+    if (statEl) {
+      const done = history.length;
+      const avg = done ? (history.reduce((s, r) => s + (Number(r.score) || 0), 0) / done).toFixed(1) : "0";
+      statEl.textContent = `Решено работ: ${done} · Средний балл: ${avg}`;
+    }
     if (!history.length) {
-      box.innerHTML = `<div class="empty-note">Попыток пока нет.</div>`;
+      box.innerHTML = `<div class="empty-note">Попыток пока нет. Начните с отработки темы.</div>`;
       return;
     }
-    box.innerHTML = history.slice(0, 8).map((r) => {
-      const total = r.total || (r.answers?.length || 0) || 8;
-      const g = getOgeGrade(r.score, total);
-      return `
-      <div class="history-row">
-        <div>
-          <b>${r.score}/${total}</b> <span class="status-badge ${g.tone === "danger" ? "forced" : "completed"}">${escapeHtml(g.label)}</span>
-          <div class="muted small">${escapeHtml(new Date(r.finishedAt).toLocaleString("ru-RU"))} · ${r.eventCode ? `Событие: ${escapeHtml(r.eventTitle || r.eventCode)}` : "Тренировка"}</div>
-        </div>
-        <span class="status-badge ${String(r.status).includes("Принуд") ? "forced" : "completed"}">${escapeHtml(r.status)}</span>
-      </div>`;
-    }).join("");
+    box.innerHTML = `<div class="table-responsive"><table class="history-table"><thead><tr><th>Дата</th><th>Режим/тема</th><th>Баллы</th><th>Оценка ОГЭ</th><th>Статус</th></tr></thead><tbody>${
+      history.slice(0, 15).map((r) => {
+        const total = r.total || (r.answers?.length || 0) || 8;
+        const g = getOgeGrade(r.score, total);
+        const mode = r.eventCode ? (r.eventTitle || r.eventCode) : "Тренировка";
+        const status = String(r.status || "").includes("Принуд") ? "forced" : "completed";
+        return `<tr><td>${escapeHtml(new Date(r.finishedAt).toLocaleString("ru-RU"))}</td><td>${escapeHtml(mode)}</td><td><b>${r.score}/${total}</b></td><td><span class="status-badge ${g.tone === "danger" ? "forced" : "completed"}">${escapeHtml(g.label)}</span></td><td><span class="status-badge ${status}">${escapeHtml(r.status || "Завершён")}</span></td></tr>`;
+      }).join("")
+    }</tbody></table></div>`;
   } catch {
     box.innerHTML = `<div class="empty-note">Не удалось загрузить историю.</div>`;
   }
@@ -358,88 +413,72 @@ function renderExam() {
     : "Тренировка";
 
   root.innerHTML = `
-    <div class="exam-topbar">
-      <div class="student-meta">
-        <div class="student-avatar" aria-hidden="true">${escapeHtml((session.studentName || "У")[0])}</div>
-        <div class="student-meta-text">
-          <b>${escapeHtml(session.studentName || "Ученик")}${session.className ? ` <span style="color:var(--text-muted);font-weight:600">(${escapeHtml(session.className)})</span>` : ""}</b>
-          <span>${modeLabel} · ID: ${escapeHtml(session.code)}</span>
-        </div>
+    <div class="exam-topbar card">
+      <div class="exam-topbar-left">
+        <p class="card-eyebrow">${escapeHtml(modeLabel)}</p>
+        <h2 class="exam-title">${escapeHtml(session.eventTitle || (session.mode === "practice" ? "Тренировка" : "Контрольная работа"))}</h2>
+        <span class="muted small">${escapeHtml(session.studentName || "Ученик")} · ID: ${escapeHtml(session.code)}</span>
       </div>
-      <div id="timer" class="timer-box ${session.mode === "event" ? "" : "timer-practice"}" aria-live="polite">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
-        <span class="timer-value">${session.mode === "event" ? "30:00" : "00:00"}</span>
+      <div class="exam-topbar-center">
+        <div id="timer" class="timer-box ${session.mode === "event" ? "" : "timer-practice"}" aria-live="polite">
+          <span class="timer-value">${session.mode === "event" ? "30:00" : "00:00"}</span>
+        </div>
+        ${session.mode === "event" ? `<div class="tab-switches">Уходов со вкладки: <b>${session.tabSwitches || 0}</b>/3</div>` : `<div class="tab-switches muted">Режим тренировки</div>`}
+      </div>
+      <div class="exam-topbar-right">
+        <button class="button button-danger" type="button" id="finish-exam">Завершить работу</button>
       </div>
     </div>
 
-    <div class="exam-layout">
-      <aside class="card task-nav" aria-label="Навигация по заданиям">
-        <p class="nav-header">Навигация по тесту</p>
-        <div class="nav-grid">${nav}</div>
-        <div class="nav-legend" aria-label="Обозначения">
-          <div class="legend-item"><span class="legend-color legend-color-current" aria-hidden="true"></span><span>Текущий вопрос</span></div>
-          <div class="legend-item"><span class="legend-color legend-color-answered" aria-hidden="true"></span><span>Ответ сохранён</span></div>
-          <div class="legend-item"><span class="legend-color legend-color-empty" aria-hidden="true"></span><span>Не отвечено</span></div>
+    <div class="card exam-nav-strip">
+      <div class="nav-strip-head"><span>Задания</span><span class="muted small">${answeredCount} из ${session.questions.length}</span></div>
+      <div class="nav-grid nav-grid-strip">${nav}</div>
+    </div>
+
+    <article class="card task-content-card exam-task-card">
+      <div class="task-eyebrow">
+        <span class="task-pill">Задание ${question.number}</span>
+        <span class="task-points">${escapeHtml(question.title || "")}</span>
+      </div>
+      <div class="task-prompt">${question.prompt}</div>
+
+      ${session.mode === "practice" && question.hint ? `
+      <div class="hint-block">
+        <button class="button button-ghost button-compact hint-toggle" type="button" id="hint-toggle">💡 Подсказка: как решать эту задачу</button>
+        <div class="hint-content hidden" id="hint-content">${question.hint}</div>
+      </div>` : ""}
+
+      <div class="task-answer-box">
+        <label for="answer-input">Ответ</label>
+        <div class="answer-row">
+          <input
+            id="answer-input"
+            class="task-answer-input"
+            type="${inputType}"
+            inputmode="${inputType === "number" ? "numeric" : "text"}"
+            autocomplete="off"
+            spellcheck="false"
+            value="${escapeHtml(session.answers[question.number] ?? "")}"
+            placeholder="Введите ответ"
+            aria-label="Ответ на задание ${question.number}"
+          >
+          ${session.mode === "practice" ? `<button class="button button-primary" type="button" id="check-answer-btn">Проверить ответ</button>` : ""}
         </div>
-      </aside>
+        <p id="instant-check-note" class="instant-check-note" aria-live="polite"></p>
 
-      <article class="card task-content-card">
-        <div class="task-eyebrow">
-          <span class="task-pill">Задание ${question.number}</span>
-          <span class="task-points">1 балл</span>
-        </div>
-        <h2 class="task-title">${escapeHtml(question.title)}</h2>
-        <div class="task-prompt">${question.prompt}</div>
-
-        ${session.mode === "practice" && question.hint ? `
-        <div class="hint-block">
-          <button class="button button-ghost button-compact hint-toggle" type="button" id="hint-toggle">💡 Подсказка: как это решать?</button>
-          <div class="hint-content hidden" id="hint-content">${question.hint}</div>
-        </div>` : ""}
-
-        <div class="task-answer-box">
-          <label for="answer-input">Ответ на задание</label>
-          <div class="answer-row">
-            <input
-              id="answer-input"
-              class="task-answer-input"
-              type="${inputType}"
-              inputmode="${inputType === "number" ? "numeric" : "text"}"
-              autocomplete="off"
-              spellcheck="false"
-              value="${escapeHtml(session.answers[question.number] ?? "")}"
-              placeholder="Введите ответ"
-              aria-label="Ответ на задание ${question.number}"
-            >
-            ${session.mode === "practice" ? `<button class="button button-ghost" type="button" id="check-answer-btn">Проверить ответ</button>` : ""}
+        <details class="screen-keyboard">
+          <summary>⌨️ Цифровая клавиатура</summary>
+          <div class="screen-keyboard-grid" id="screen-keyboard">
+            ${["1","2","3","4","5","6","7","8","9","-","0",",","⌫","Очистить"].map((k)=>`<button type="button" class="kbd-key" data-kbd="${escapeHtml(k)}">${escapeHtml(k)}</button>`).join("")}
           </div>
-          <p id="instant-check-note" class="instant-check-note" aria-live="polite"></p>
-        </div>
-
-        <div class="task-nav-buttons">
-          <button class="button button-ghost" type="button" id="prev-task" ${currentIndex === 0 ? "disabled" : ""}>
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
-            <span>Предыдущее</span>
-          </button>
-          <button class="button button-primary" type="button" id="next-task">
-            <span>${currentIndex === session.questions.length - 1 ? "К проверке" : "Следующее"}</span>
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"></line><polyline points="12 5 19 12 12 19"></polyline></svg>
-          </button>
-        </div>
-      </article>
-    </div>
-
-    <div class="exam-footer-bar">
-      <div class="progress-info">
-        <span class="progress-meta">Прогресс: <b>${answeredCount} из ${session.questions.length}</b></span>
-        <div class="progress-bar-wrap" aria-hidden="true">
-          <div class="progress-bar-fill" style="width: ${progressPct}%"></div>
-        </div>
+        </details>
       </div>
-      <button class="button button-danger" type="button" id="finish-exam">
-        <span>Завершить тест</span>
-      </button>
-    </div>
+
+      <div class="task-nav-buttons">
+        <button class="button button-ghost" type="button" id="prev-task" ${currentIndex === 0 ? "disabled" : ""}>← Предыдущая задача</button>
+        <button class="button button-primary" type="button" id="next-task">${currentIndex === session.questions.length - 1 ? "К проверке" : "Следующая задача →"}</button>
+      </div>
+    </article>
   `;
 
   root.querySelectorAll(".nav-task").forEach((button) => {
@@ -469,6 +508,8 @@ function renderExam() {
       if (progressSpan) {
         progressSpan.textContent = `${newAnsweredCount} из ${session.questions.length}`;
       }
+      const stripCount = document.querySelector(".nav-strip-head .muted.small");
+      if (stripCount) stripCount.textContent = `${newAnsweredCount} из ${session.questions.length}`;
 
       root.querySelectorAll(".nav-task").forEach((btn, index) => {
         const item = session.questions[index];
@@ -509,6 +550,22 @@ function renderExam() {
       else { note.textContent = "Пока неверно. Попробуй ещё раз или открой подсказку."; note.className = "instant-check-note bad"; }
     }
     await saveAnswers(session.answers);
+  });
+
+  document.querySelectorAll("[data-kbd]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const input = $("#answer-input");
+      if (!input || !session || examFinished) return;
+      const key = btn.getAttribute("data-kbd");
+      let v = String(input.value ?? "");
+      if (key === "Очистить") v = "";
+      else if (key === "⌫") v = v.slice(0, -1);
+      else v += key;
+      input.value = v;
+      session.answers[question.number] = v;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.focus();
+    });
   });
 }
 
@@ -644,7 +701,7 @@ async function finishExam(status) {
     gradingSource,
     gradingNote,
     answers: enrichedAnswers,
-    questions: session.questions.map((q) => ({ number: q.number, title: q.title, answer: q.answer, hint: q.hint || "", sourceTask: q.sourceTask || q.number })),
+    questions: session.questions.map((q) => ({ number: q.number, title: q.title, prompt: q.prompt || "", answer: q.answer, hint: q.hint || "", sourceTask: q.sourceTask || q.number })),
   };
 
   await saveResult(result);
@@ -683,25 +740,26 @@ function showResult(result) {
   const gradeInfo = getOgeGrade(correctCount, totalQ);
   const gradingLabel = result.gradingSource === "ai" ? "Проверено ИИ" : "Локальная проверка";
 
-  const answerByNum = Object.fromEntries((result.answers || []).map((a) => [Number(a.number), a]));
-  const questions = (result.questions || []).length ? result.questions : (result.answers || []);
   $("#result-view").innerHTML = `
     <div class="card result-card">
-      <div class="result-header">
-        <p class="card-eyebrow">${result.mode === "practice" ? "Тренировка" : "Событие"} · ${gradingLabel}</p>
-        <h2>Результат: ${correctCount} / ${totalQ}</h2>
-        ${result.gradingNote ? `<p class="form-note">${escapeHtml(result.gradingNote)}</p>` : ""}
-      </div>
-
-      <div class="result-score-banner">
-        <div class="result-big-number">${correctCount}<small> / ${totalQ}</small></div>
-        <div class="result-grade" data-tone="${gradeInfo.tone}">${escapeHtml(gradeInfo.label)}</div>
+      <div class="result-hero">
+        <div>
+          <p class="card-eyebrow">${result.mode === "practice" ? "Тренировка" : "Событие"} · ${gradingLabel}</p>
+          <h2>Результат работы</h2>
+          <p class="form-note">${escapeHtml(result.studentName || "Ученик")}${result.eventTitle ? ` · ${escapeHtml(result.eventTitle)}` : ""}</p>
+          ${result.gradingNote ? `<p class="form-note">${escapeHtml(result.gradingNote)}</p>` : ""}
+        </div>
+        <div class="result-score-banner">
+          <div class="result-big-number">${correctCount}<small> / ${totalQ}</small></div>
+          <div class="result-grade" data-tone="${gradeInfo.tone}">${escapeHtml(gradeInfo.label)}</div>
+        </div>
       </div>
 
       <div class="result-details-grid">
         <div class="result-detail-box"><span>Верно</span><b>${correctCount}</b></div>
         <div class="result-detail-box"><span>Неверно</span><b>${wrongCount}</b></div>
         <div class="result-detail-box"><span>Время</span><b>${formatDuration(result.durationSeconds)}</b></div>
+        <div class="result-detail-box"><span>Статус</span><b>${escapeHtml(result.status || "Завершён")}</b></div>
       </div>
 
       <h3 class="section-title">Разбор и работа над ошибками</h3>
@@ -710,14 +768,16 @@ function showResult(result) {
           const q = (result.questions || []).find((x) => Number(x.number) === Number(item.number)) || {};
           const hint = q.hint || item.hint || "";
           const correctAnswer = q.answer ?? item.correctAnswer ?? "";
+          const prompt = q.prompt || q.title || item.title || "";
           return `
           <div class="review-row ${item.correct ? "correct" : "wrong"}">
             <div class="review-row-main-wrap">
-              <span class="review-row-main"><span class="review-num">№${item.number}</span><b>${escapeHtml(item.title || "")}</b></span>
+              <span class="review-row-main"><span class="review-num">№${item.number}</span><b>${escapeHtml(item.title || q.title || "")}</b></span>
               <span class="review-status-tag">${item.correct ? "<span>Верно</span>" : "<span>Неверно</span>"}</span>
             </div>
             ${!item.correct ? `
               <div class="review-detail">
+                ${prompt ? `<div><span class="muted">Условие:</span><div style="margin-top:4px">${prompt}</div></div>` : ""}
                 <div><span class="muted">Ваш ответ:</span> <b>${escapeHtml(item.answer || "—")}</b></div>
                 <div><span class="muted">Правильный ответ:</span> <b>${escapeHtml(String(correctAnswer || "—"))}</b></div>
                 ${hint ? `<div class="review-hint"><span class="muted">Как нужно было решать:</span><div>${hint}</div></div>` : ""}
@@ -870,10 +930,7 @@ function collectTestQuestionsFromDom() {
 async function renderTeacher() {
   try {
   staffActor = getStaffSession();
-  if (!staffActor) {
-    showView("login-view");
-    return;
-  }
+  if (!staffActor) { showView("login-view"); return; }
   showView("teacher-view");
   const [events, customTests] = await Promise.all([getEvents(), getCustomTests()]);
   const selectedEventCode = window.__selectedEventCode || (events[0]?.code || customTests[0]?.code || "");
@@ -888,668 +945,203 @@ async function renderTeacher() {
   const selectedCustomTest = customTests.find((t) => t.code === selectedEventCode) || null;
   const activeCodes = allCodes.filter((c) => !c.used);
   const selectedEvent = events.find((e) => e.code === selectedEventCode) || customTests.find((t) => t.code === selectedEventCode) || null;
-  const filteredResults = results;
-  const sortedResults = [...filteredResults].sort((a, b) => new Date(b.finishedAt) - new Date(a.finishedAt));
-
-  // Аналитические агрегаты
+  const sortedResults = [...results].sort((a, b) => new Date(b.finishedAt) - new Date(a.finishedAt));
+  const activeTab = window.__teacherTab || "journal";
   const totalCompleted = sortedResults.length;
-  const avgScore = totalCompleted
-    ? (sortedResults.reduce((acc, r) => acc + (Number(r.score) || 0), 0) / totalCompleted).toFixed(1)
-    : 0;
+  const avgScore = totalCompleted ? (sortedResults.reduce((acc, r) => acc + (Number(r.score) || 0), 0) / totalCompleted).toFixed(1) : 0;
   const maxScore = totalCompleted ? Math.max(...sortedResults.map((r) => Number(r.score) || 0)) : 0;
-  const maxPossible = sortedResults.reduce((m, r) => Math.max(m, (r.answers || []).length, 0), 0) || 8;
+  const maxPossible = sortedResults.reduce((m, r) => Math.max(m, Number(r.total) || (r.answers || []).length, 0), 0) || 8;
   const totalTabSwitches = sortedResults.reduce((acc, r) => acc + (r.tabSwitches || 0), 0);
-
-  // Статистика успешности по вопросам
-  const maxQ = sortedResults.reduce((m, r) => Math.max(m, (r.answers || []).length, 0), 0);
-  const taskStats = Array.from({ length: maxQ }, (_, i) => {
-    const num = i + 1;
-    if (!totalCompleted) return { num, correctPct: 0, count: 0 };
-    let correctCount = 0;
-    let total = 0;
-    sortedResults.forEach((res) => {
-      const task = (res.answers || [])[i];
-      if (task) { total += 1; if (task.correct) correctCount += 1; }
-    });
-    return { num, correctPct: total ? Math.round((correctCount / total) * 100) : 0, count: correctCount };
-  });
+  const tabBtn = (id, label) => `<button class="teacher-tab ${activeTab===id?"active":""}" type="button" data-teacher-tab="${id}">${label}</button>`;
+  const eventOptions = [...events.map(e=>({code:e.code,label:`[Событие] ${e.title} (${e.code})${e.active===false?" — завершено":""}`})), ...customTests.map(t=>({code:t.code,label:`[Тест] ${t.title} (${t.code})${t.active===false?" — завершено":""}`}))];
 
   $("#teacher-view").innerHTML = `
     <div class="teacher-wrap">
       <div class="teacher-header-bar">
         <div class="teacher-header-text">
           <p class="card-eyebrow">${staffActor.role === "admin" ? "Администратор" : "Учитель"}</p>
-          <h1>${staffActor.role === "admin" ? "Панель администратора" : "Панель учителя"}</h1>
-          <p class="panel-subtitle">${escapeHtml(staffActor.name)}</p>
+          <h1>Кабинет учителя</h1>
+          <p class="panel-subtitle">${escapeHtml(staffActor.name)} · уроки, задания и результаты</p>
         </div>
         <div class="teacher-header-actions">
           <button class="button button-ghost" type="button" id="teacher-logout">Выйти</button>
-          <button class="button button-ghost" type="button" id="teacher-home">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h18"/><path d="M9 6 3 12l6 6"/></svg>
-            <span>На главную</span>
-          </button>
+          <button class="button button-ghost" type="button" id="teacher-home">На главную</button>
         </div>
       </div>
-
-      <div class="analytics-grid" aria-label="Сводная аналитика">
-        <article class="analytic-card">
-          <div class="analytic-card-head">
-            <span class="analytic-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><path d="M20 8v6"/><path d="M23 11h-6"/></svg></span>
-            <span>Сдано работ</span>
-          </div>
-          <div class="analytic-number highlight">${totalCompleted}</div>
-        </article>
-        <article class="analytic-card">
-          <div class="analytic-card-head">
-            <span class="analytic-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="m7 16 4-4 3 3 5-7"/></svg></span>
-            <span>Средний балл</span>
-          </div>
-          <div class="analytic-number">${avgScore}<small class="analytic-suffix"> / ${maxPossible}</small></div>
-        </article>
-        <article class="analytic-card">
-          <div class="analytic-card-head">
-            <span class="analytic-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 2 3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg></span>
-            <span>Максимальный балл</span>
-          </div>
-          <div class="analytic-number">${maxScore}<small class="analytic-suffix"> / ${maxPossible}</small></div>
-        </article>
-        <article class="analytic-card">
-          <div class="analytic-card-head">
-            <span class="analytic-icon analytic-icon-danger" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></span>
-            <span>Уходов со вкладки</span>
-          </div>
-          <div class="analytic-number danger">${totalTabSwitches}</div>
-        </article>
+      <div class="teacher-tabs" role="tablist">
+        ${tabBtn("journal","📊 Успеваемость и журнал")}
+        ${tabBtn("assign","📝 Задать работу классу")}
+        ${tabBtn("students","👥 Ученики и классы")}
+        ${tabBtn("settings","⚙️ Настройки ИИ и системы")}
       </div>
 
-      
-
-      ${taskStats.length ? `<section class="task-stats-panel" aria-label="Успешность по вопросам">
-        <div class="panel-head">
-          <div>
-            <h3 class="panel-title">Успешность по вопросам</h3>
-            <p class="panel-subtitle">Процент правильных ответов по каждому вопросу.</p>
+      ${activeTab==="journal" ? `
+      <section class="teacher-tab-panel">
+        <div class="analytics-grid">
+          <article class="analytic-card"><div class="analytic-card-head"><span>Сдано работ</span></div><div class="analytic-number highlight">${totalCompleted}</div></article>
+          <article class="analytic-card"><div class="analytic-card-head"><span>Средний балл</span></div><div class="analytic-number">${avgScore}<small class="analytic-suffix"> / ${maxPossible}</small></div></article>
+          <article class="analytic-card"><div class="analytic-card-head"><span>Максимальный балл</span></div><div class="analytic-number">${maxScore}<small class="analytic-suffix"> / ${maxPossible}</small></div></article>
+          <article class="analytic-card"><div class="analytic-card-head"><span>Уходов со вкладки</span></div><div class="analytic-number danger">${totalTabSwitches}</div></article>
+        </div>
+        <div class="card teacher-filter-bar">
+          <div class="form-group"><label for="event-select">Событие / тест</label>
+            <select id="event-select" class="task-answer-input" style="max-width:100%"><option value="">Все результаты</option>${eventOptions.map(o=>`<option value="${escapeHtml(o.code)}" ${o.code===selectedEventCode?"selected":""}>${escapeHtml(o.label)}</option>`).join("")}</select>
+          </div>
+          <div class="teacher-filter-actions">
+            <button class="button button-ghost" type="button" id="copy-journal-btn">📋 Скопировать ведомость для журнала</button>
+            <button class="button button-primary" type="button" id="download-csv-btn">Скачать CSV</button>
           </div>
         </div>
-        <div class="task-bars-grid">
-          ${taskStats.map((t) => `
-            <div class="task-bar-col">
-              <div class="task-bar-track" aria-hidden="true">
-                <div class="task-bar-fill" style="height: ${Math.max(6, t.correctPct)}%"></div>
-              </div>
-              <span class="task-bar-label">№${t.num}</span>
-              <span class="task-bar-pct">${t.correctPct}%</span>
-            </div>`).join("")}
-        </div>
-      </section>` : ""}
-
-      <section class="task-stats-panel" aria-label="Матрица готовности класса">
-        <div class="panel-head">
-          <div>
-            <h3 class="panel-title">Матрица готовности класса (Светофор ОГЭ)</h3>
-            <p class="panel-subtitle">Процент правильных решений по номерам ОГЭ для каждого профиля.</p>
-          </div>
-        </div>
-        ${profiles.length ? `<div class="table-responsive"><table class="table-results matrix-table">
-          <thead><tr><th>Ученик</th>${ANSWER_COLUMNS.map((n)=>`<th>№${n}</th>`).join("")}</tr></thead>
-          <tbody>
+        <section class="task-stats-panel" aria-label="Матрица готовности класса">
+          <div class="panel-head"><div><h3 class="panel-title">Матрица «Светофор класса»</h3><p class="panel-subtitle">Красный &lt;50%, жёлтый 50–79%, зелёный ≥80%.</p></div></div>
+          ${profiles.length ? `<div class="table-responsive"><table class="table-results matrix-table"><thead><tr><th>Ученик</th>${ANSWER_COLUMNS.map((n)=>`<th>№${n}</th>`).join("")}</tr></thead><tbody>
             ${profiles.map((p) => {
-              const byTask = {};
-              for (const n of ANSWER_COLUMNS) byTask[n] = { ok: 0, total: 0 };
+              const byTask = {}; for (const n of ANSWER_COLUMNS) byTask[n] = { ok: 0, total: 0 };
               for (const r of allResults.filter((x) => String(x.profileCode||x.code||"").toUpperCase() === p.code || String(x.code||"").toUpperCase() === p.code)) {
                 for (const a of (r.answers || [])) {
                   const q = (r.questions || []).find((qq)=>Number(qq.number)===Number(a.number)) || {};
                   const taskNum = Number(q.sourceTask || a.sourceTask || a.number);
-                  if (!byTask[taskNum]) continue;
-                  byTask[taskNum].total += 1;
-                  if (a.correct) byTask[taskNum].ok += 1;
+                  if (!byTask[taskNum]) continue; byTask[taskNum].total += 1; if (a.correct) byTask[taskNum].ok += 1;
                 }
               }
               return `<tr><td><b>${escapeHtml(p.name)}</b><div class="muted small">${escapeHtml(p.className||"")}</div></td>${ANSWER_COLUMNS.map((n)=>{ const s=byTask[n]; const pct=s.total?Math.round((s.ok/s.total)*100):null; const cls=pct==null?"matrix-na":pct>=80?"matrix-green":pct>=50?"matrix-yellow":"matrix-red"; return `<td><span class="matrix-cell ${cls}">${pct==null?"—":pct+"%"}</span></td>`; }).join("")}</tr>`;
             }).join("")}
-          </tbody>
-        </table></div>` : `<div class="empty-note">Нет профилей учеников.</div>`}
-      </section>
+          </tbody></table></div>` : `<div class="empty-note">Нет профилей учеников.</div>`}
+        </section>
+        <div class="card">
+          <div class="results-header"><div><h2>Таблица результатов</h2><p class="panel-subtitle">Всего записей: ${sortedResults.length}</p></div></div>
+          <div class="table-responsive">${sortedResults.length ? `<table class="table-results"><thead><tr><th>Ученик</th><th>Класс</th><th>ID</th><th>Событие</th><th>Дата</th><th>Время</th><th>Баллы</th><th>Оценка ОГЭ</th><th>Уходы</th><th>Статус</th></tr></thead><tbody>
+            ${sortedResults.map((res) => { const total = Number(res.total)||(res.answers||[]).length||8; const g=getOgeGrade(Number(res.score)||0,total); return `<tr>
+              <td><b>${escapeHtml(res.studentName||res.fullName||"—")}</b></td><td>${escapeHtml(res.className||"—")}</td><td><code>${escapeHtml(res.code)}</code></td>
+              <td>${res.eventCode ? `<div><b>${escapeHtml(res.eventTitle||"Событие")}</b><div class="muted small">${escapeHtml(res.eventCode)}</div></div>` : '<span class="muted">Тренировка</span>'}</td>
+              <td>${escapeHtml(new Date(res.finishedAt).toLocaleString("ru-RU"))}</td><td>${formatDuration(res.durationSeconds)}</td>
+              <td class="score-cell">${res.score} / ${total}</td><td><span class="status-badge ${g.tone==="danger"?"forced":"completed"}">${escapeHtml(g.label)}</span></td>
+              <td><span style="color:${res.tabSwitches>0?"var(--danger-text)":"inherit"};font-weight:700">${res.mode==="practice"?"—":(res.tabSwitches||0)}</span></td>
+              <td><span class="status-badge ${String(res.status||"").includes("Принудительно")?"forced":"completed"}">${escapeHtml(res.status||"")}</span></td></tr>`; }).join("")}
+          </tbody></table>` : '<div class="empty-state">Результатов пока нет.</div>'}</div>
+        </div>
+      </section>` : ""}
 
-      <div class="teacher-main-grid">
-        <div class="teacher-sidebar">
-          <div class="card">
-            <div class="card-block-head">
-              <h2>Профиль ученика (6 цифр)</h2>
-              <p class="panel-subtitle">Создаёт постоянный ID профиля ученика. Не EVT и не тест.</p>
-            </div>
-            <div class="form-group">
-              <label for="new-profile-name">Имя и фамилия</label>
-              <input id="new-profile-name" class="task-answer-input" style="max-width:100%" placeholder="Иванов Иван">
-            </div>
-            <div class="form-group">
-              <label for="new-profile-class">Класс (необязательно)</label>
-              <input id="new-profile-class" class="task-answer-input" style="max-width:100%" placeholder="9А">
-            </div>
-            <div class="sidebar-actions">
-              <button class="button button-primary" type="button" id="btn-create-profile">Создать профиль (6 цифр)</button>
-            </div>
-            <p id="created-profile-note" class="form-note hidden"></p>
+      ${activeTab==="assign" ? `
+      <section class="teacher-tab-panel">
+        <div class="teacher-two-col">
+          <div class="card"><div class="card-block-head"><h2>Быстрое задание из генератора ОГЭ</h2><p class="panel-subtitle">1-2 номера, 3-5 задач на номер — готовый тест за минуту.</p></div>
+            <div class="form-group"><label for="quick-title">Название работы</label><input id="quick-title" class="task-answer-input" style="max-width:100%" placeholder="ДЗ после урока: №3 и №4"></div>
+            <div class="form-group"><label>Номера ОГЭ</label><div class="quick-topic-grid">${ANSWER_COLUMNS.map((n)=>`<label class="check-row"><input type="checkbox" class="quick-topic-num" value="${n}"> <span>${escapeHtml(TASK_META[n]?.label||"№"+n)}</span></label>`).join("")}</div></div>
+            <div class="form-group"><label for="quick-topic-count">Задач на номер</label><select id="quick-topic-count" class="task-answer-input" style="max-width:100%"><option value="2">2</option><option value="3" selected>3</option><option value="4">4</option><option value="5">5</option></select></div>
+            <div class="sidebar-actions"><button class="button button-primary button-wide" type="button" id="btn-create-quick-topic">Создать и активировать для класса</button></div>
           </div>
-
-          <div class="card">
-            <div class="card-block-head">
-              <h2>Событие / Тест (EVT/TST)</h2>
-              <p class="panel-subtitle">Событие/тест для класса. Для входа ученика по ID события используйте блок ниже.</p>
-            </div>
-            <div class="form-group">
-              <label for="event-title">Название</label>
-              <input id="event-title" class="task-answer-input" style="max-width:100%" placeholder="Пробник 9А">
-            </div>
-            <div class="sidebar-actions" style="gap:8px;display:flex;flex-wrap:wrap">
-              <button class="button button-primary" type="button" id="btn-create-event">Создать событие</button>
-              <button class="button button-ghost" type="button" id="btn-create-test">Создать тест</button>
-            </div>
-            <div class="sidebar-section" style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border)">
-              <div class="card-block-head"><h3 style="margin:0 0 6px">Пятиминутка по теме урока</h3><p class="panel-subtitle">Быстрый тест по 1-2 номерам ОГЭ.</p></div>
-              <div class="form-group">
-                <label>Номера ОГЭ</label>
-                <div class="quick-topic-grid">
-                  ${ANSWER_COLUMNS.map((n)=>`<label class="check-row"><input type="checkbox" class="quick-topic-num" value="${n}"> <span>№${n}</span></label>`).join("")}
-                </div>
-              </div>
-              <div class="form-group">
-                <label for="quick-topic-count">Задач на номер</label>
-                <select id="quick-topic-count" class="task-answer-input" style="max-width:100%">
-                  <option value="2">2</option><option value="3" selected>3</option><option value="4">4</option><option value="5">5</option>
-                </select>
-              </div>
-              <div class="sidebar-actions">
-                <button class="button button-primary" type="button" id="btn-create-quick-topic">Создать пятиминутку</button>
-              </div>
-            </div>
-            <div class="form-group" style="margin-top:12px">
-              <label for="event-select">Активное событие/тест</label>
-              <select id="event-select" class="task-answer-input" style="max-width:100%">
-                ${[...events.map(e=>({...e,_type:'event'})), ...customTests.map(t=>({...t,_type:'test'}))].length
-                  ? [...events.map(e=>({code:e.code,label:`[Событие] ${e.title} (${e.code})`})), ...customTests.map(t=>({code:t.code,label:`[Тест] ${t.title} (${t.code})`}))].map(o=>`<option value="${escapeHtml(o.code)}" ${o.code===selectedEventCode?"selected":""}>${escapeHtml(o.label)}</option>`).join("")
-                  : `<option value="">Нет событий/тестов</option>`}
-              </select>
-            </div>
-            ${selectedCustomTest ? `<p class="form-note">ID теста: <b>${escapeHtml(selectedCustomTest.code)}</b> · Вопросов: ${selectedCustomTest.questions.length}</p>` : selectedEvent ? `<p class="form-note">ID события: <b>${escapeHtml(selectedEvent.code)}</b></p>` : `<p class="form-note">Создайте событие или тест.</p>`}
+          <div class="card"><div class="card-block-head"><h2>События и тесты</h2><p class="panel-subtitle">Событие, ручной тест или выбор существующего.</p></div>
+            <div class="form-group"><label for="event-title">Название</label><input id="event-title" class="task-answer-input" style="max-width:100%" placeholder="Пробник 9А"></div>
+            <div class="button-row"><button class="button button-primary" type="button" id="btn-create-event">Создать событие</button><button class="button button-ghost" type="button" id="btn-create-test">Создать тест</button></div>
+            <div class="form-group" style="margin-top:12px"><label for="event-select">Выбранное событие/тест</label><select id="event-select" class="task-answer-input" style="max-width:100%">${eventOptions.map(o=>`<option value="${escapeHtml(o.code)}" ${o.code===selectedEventCode?"selected":""}>${escapeHtml(o.label)}</option>`).join("") || `<option value="">Нет событий/тестов</option>`}</select></div>
+            ${selectedEvent ? `<div class="selected-event-box"><div><b>${escapeHtml(selectedEvent.title)}</b><div class="muted small">${escapeHtml(selectedEvent.code)}</div></div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="button button-ghost button-compact" type="button" id="copy-event-code">Копировать код</button><button class="button button-ghost button-compact" type="button" id="toggle-event-active">${selectedEvent.active===false?"Активировать":"Завершить"}</button></div></div>` : ""}
           </div>
+        </div>
+        <div class="card" id="custom-test-builder"><div class="card-block-head"><h2>Конструктор своего теста</h2><p class="panel-subtitle">5–15 вопросов. Можно сгенерировать через ИИ.</p></div>
+          ${selectedCustomTest ? `
+            <div class="form-group"><label for="test-title-input">Название теста</label><input id="test-title-input" class="task-answer-input" style="max-width:100%" value="${escapeHtml(selectedCustomTest.title)}"></div>
+            <div id="test-questions-list" class="test-questions-list">${selectedCustomTest.questions.map((q, idx) => `
+              <div class="test-q-row" data-qidx="${idx}"><div class="test-q-head"><b>Вопрос ${idx + 1}</b><button class="button button-ghost button-compact" type="button" data-remove-q="${idx}">Удалить</button></div>
+              <input class="task-answer-input test-q-title" style="max-width:100%;margin-bottom:8px" placeholder="Заголовок (необязательно)" value="${escapeHtml(q.title || "")}">
+              <textarea class="student-input-textarea test-q-prompt" style="min-height:70px;margin-bottom:8px" placeholder="Текст вопроса">${escapeHtml(q.prompt || "")}</textarea>
+              <div style="display:grid;grid-template-columns:1fr 140px;gap:8px"><input class="task-answer-input test-q-answer" style="max-width:100%" placeholder="Правильный ответ" value="${escapeHtml(q.answer || "")}"><select class="task-answer-input test-q-type" style="max-width:100%"><option value="text" ${q.answerType!=="number"?"selected":""}>Текст</option><option value="number" ${q.answerType==="number"?"selected":""}>Число</option></select></div></div>`).join("")}</div>
+            <div class="button-row" style="margin-top:12px"><button class="button button-ghost" type="button" id="btn-add-question">Добавить вопрос</button><button class="button button-ghost" type="button" id="btn-ai-generate">Сгенерировать с ИИ</button></div>
+            <div class="button-row"><button class="button button-primary" type="button" id="btn-save-test">Сохранить тест</button><button class="button button-danger" type="button" id="btn-delete-test">Удалить тест</button></div>
+            <p id="test-save-note" class="form-note"></p>` : `<p class="form-note">Выберите тест или создайте новый.</p>`}
+        </div>
+      </section>` : ""}
 
-          ${staffActor.role === "admin" ? `
-          <div class="card">
-            <div class="card-block-head">
-              <h2>Учителя</h2>
-              <p class="panel-subtitle">Назначьте учителей: они смогут входить по своему логину и паролю.</p>
-            </div>
-            <div class="form-group">
-              <label for="new-teacher-name">Имя учителя</label>
-              <input id="new-teacher-name" class="task-answer-input" style="max-width:100%" placeholder="Иванова М.А.">
-            </div>
-            <div class="form-group">
-              <label for="new-teacher-login">Логин</label>
-              <input id="new-teacher-login" class="task-answer-input" style="max-width:100%" placeholder="teacher1" autocomplete="off">
-            </div>
-            <div class="form-group">
-              <label for="new-teacher-password">Пароль</label>
-              <input id="new-teacher-password" type="text" class="task-answer-input" style="max-width:100%;-webkit-text-security:disc" placeholder="Пароль учителя" autocomplete="off" spellcheck="false" autocapitalize="off" data-lpignore="true" data-1p-ignore="true" name="teacher_new_secret">
-            </div>
-            <div class="sidebar-actions">
-              <button class="button button-primary" type="button" id="btn-create-teacher">Добавить учителя</button>
-            </div>
-            <div class="sidebar-section">
-              <div class="sidebar-section-header">
-                <span class="sidebar-section-title">Назначенные учителя <span class="count-chip">${teachers.length}</span></span>
-              </div>
-              <div class="active-codes-list">
-                ${teachers.length ? teachers.map((t) => `
-                  <div class="code-item-row">
-                    <span class="code-student" title="${escapeHtml(t.name)} (${escapeHtml(t.login)})">${escapeHtml(t.name)} · <code>${escapeHtml(t.login)}</code></span>
-                    <button class="button button-ghost button-compact" type="button" data-delete-teacher="${escapeHtml(t.id)}">Удалить</button>
-                  </div>`).join("") : '<div class="empty-note">Учителя не назначены.</div>'}
-              </div>
-            </div>
-          </div>` : ""}
-
-                    <div class="card">
-            <div class="card-block-head">
-              <h2>ID учеников</h2>
-              <p class="panel-subtitle">Создайте 6-значные ID для выбранного события/теста.</p>
-            </div>
-
-            <div class="form-group">
-              <label for="students-class">Класс (по умолчанию)</label>
-              <input id="students-class" class="task-answer-input" style="max-width:100%" placeholder="9А" value="9А">
-            </div>
-            <div class="form-group">
-              <label for="students-names">Список учеников</label>
-              <textarea id="students-names" class="student-input-textarea" placeholder="Иванов И.&#10;Петрова А.&#10;Сидоров Д."></textarea>
-            </div>
-            <div class="sidebar-actions">
-              <button class="button button-primary" type="button" id="btn-create-named-codes" ${selectedEvent ? "" : "disabled"}>
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
-                <span>Создать ID</span>
-              </button>
-            </div>
-
-            <div class="sidebar-section">
-              <div class="sidebar-section-header">
-                <span class="sidebar-section-title">Активные ID <span class="count-chip">${activeCodes.length}</span></span>
-                <button class="button button-ghost button-compact" type="button" id="copy-active-codes">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                  <span>Копировать</span>
-                </button>
-              </div>
-              <div class="active-codes-list">
-                ${activeCodes.length
-      ? activeCodes
-        .map(
-          (c) => `
-                    <div class="code-item-row">
-                      <span class="code-badge">${escapeHtml(c.code)}</span>
-                      <span class="code-student" title="${escapeHtml(c.studentName || "Ученик")} (${escapeHtml(c.className || "9А")})">${escapeHtml(c.studentName || "Ученик")} (${escapeHtml(c.className || "9А")})</span>
-                    </div>`
-        )
-        .join("")
-      : '<div class="empty-note">Нет активных ID. Создайте их выше.</div>'
-    }
-              </div>
-            </div>
-
-            ${staffActor.role === "admin" ? `
-            <div class="sidebar-section sidebar-section-danger">
-              <button class="button button-danger button-wide" type="button" id="clear-local-btn">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-                <span>Очистить данные</span>
-              </button>
-            </div>` : ""}
+      ${activeTab==="students" ? `
+      <section class="teacher-tab-panel">
+        <div class="teacher-two-col">
+          <div class="card"><div class="card-block-head"><h2>Профиль ученика (6 цифр)</h2><p class="panel-subtitle">Постоянный ID для входа в кабинет.</p></div>
+            <div class="form-group"><label for="new-profile-name">Имя и фамилия</label><input id="new-profile-name" class="task-answer-input" style="max-width:100%" placeholder="Иванов Иван"></div>
+            <div class="form-group"><label for="new-profile-class">Класс</label><input id="new-profile-class" class="task-answer-input" style="max-width:100%" placeholder="9А"></div>
+            <div class="sidebar-actions"><button class="button button-primary button-wide" type="button" id="btn-create-profile">Создать профиль (6 цифр)</button></div><p id="created-profile-note" class="form-note hidden"></p>
           </div>
-
-          <div class="card" id="custom-test-builder">
-            <div class="card-block-head">
-              <h2>Конструктор теста</h2>
-              <p class="panel-subtitle">5–15 вопросов. Заполните и сохраните выбранный тест.</p>
-            </div>
-            ${selectedCustomTest ? `
-              <div class="form-group">
-                <label for="test-title-input">Название теста</label>
-                <input id="test-title-input" class="task-answer-input" style="max-width:100%" value="${escapeHtml(selectedCustomTest.title)}">
-              </div>
-              <div id="test-questions-list" class="test-questions-list">
-                ${selectedCustomTest.questions.map((q, idx) => `
-                  <div class="test-q-row" data-qidx="${idx}">
-                    <div class="test-q-head"><b>Вопрос ${idx + 1}</b><button class="button button-ghost button-compact" type="button" data-remove-q="${idx}">Удалить</button></div>
-                    <input class="task-answer-input test-q-title" style="max-width:100%;margin-bottom:8px" placeholder="Заголовок (необязательно)" value="${escapeHtml(q.title || "")}">
-                    <textarea class="student-input-textarea test-q-prompt" style="min-height:70px;margin-bottom:8px" placeholder="Текст вопроса">${escapeHtml(q.prompt || "")}</textarea>
-                    <div style="display:grid;grid-template-columns:1fr 140px;gap:8px">
-                      <input class="task-answer-input test-q-answer" style="max-width:100%" placeholder="Правильный ответ" value="${escapeHtml(q.answer || "")}">
-                      <select class="task-answer-input test-q-type" style="max-width:100%">
-                        <option value="text" ${q.answerType !== "number" ? "selected" : ""}>Текст</option>
-                        <option value="number" ${q.answerType === "number" ? "selected" : ""}>Число</option>
-                      </select>
-                    </div>
-                  </div>`).join("")}
-              </div>
-              <div class="sidebar-actions" style="gap:8px;display:flex;flex-wrap:wrap;margin-top:12px">
-                <button class="button button-ghost" type="button" id="btn-add-question">Добавить вопрос</button>
-                <button class="button button-ghost" type="button" id="btn-ai-generate">Сгенерировать с ИИ</button>
-                <button class="button button-primary" type="button" id="btn-save-test">Сохранить тест</button>
-                <button class="button button-danger" type="button" id="btn-delete-test">Удалить тест</button>
-              </div>
-              <p id="test-save-note" class="form-note"></p>
-            ` : `<p class="form-note">Выберите тест или создайте новый кнопкой «Создать тест».</p>`}
+          <div class="card"><div class="card-block-head"><h2>ID для события/теста</h2><p class="panel-subtitle">Одноразовые 6-значные ID для выбранного события/теста.</p></div>
+            <div class="form-group"><label for="students-class">Класс (по умолчанию)</label><input id="students-class" class="task-answer-input" style="max-width:100%" placeholder="9А" value="9А"></div>
+            <div class="form-group"><label for="students-names">Список учеников</label><textarea id="students-names" class="student-input-textarea" placeholder="Иванов И.&#10;Петрова А.&#10;Сидоров Д."></textarea></div>
+            <div class="sidebar-actions"><button class="button button-primary button-wide" type="button" id="btn-create-named-codes" ${selectedEvent?"":"disabled"}>Создать ID для выбранного события</button></div>
+            <div class="sidebar-section"><div class="sidebar-section-header"><span class="sidebar-section-title">Активные ID <span class="count-chip">${activeCodes.length}</span></span><button class="button button-ghost button-compact" type="button" id="copy-active-codes">Копировать</button></div>
+            <div class="active-codes-list">${activeCodes.length ? activeCodes.map((c)=>`<div class="code-item-row"><span class="code-badge">${escapeHtml(c.code)}</span><span class="code-student">${escapeHtml(c.studentName||"Ученик")} (${escapeHtml(c.className||"9А")})</span></div>`).join("") : '<div class="empty-note">Нет активных ID.</div>'}</div></div>
           </div>
+        </div>
+        <div class="card"><div class="card-block-head"><h2>Зарегистрированные ученики</h2><p class="panel-subtitle">Постоянные профили учеников.</p></div>
+          <div class="table-responsive"><table class="table-results"><thead><tr><th>Имя</th><th>Класс</th><th>ID профиля</th><th>Создан</th><th>Действия</th></tr></thead><tbody>
+            ${profiles.length ? profiles.map((p)=>`<tr><td><b>${escapeHtml(p.name)}</b></td><td>${escapeHtml(p.className||"—")}</td><td><code>${escapeHtml(p.code)}</code></td><td>${escapeHtml(new Date(p.createdAt||Date.now()).toLocaleString("ru-RU"))}</td><td style="white-space:nowrap"><button class="button button-ghost button-compact" type="button" data-reset-profile="${escapeHtml(p.code)}">Сбросить результаты</button> <button class="button button-danger button-compact" type="button" data-delete-profile="${escapeHtml(p.code)}">Удалить</button></td></tr>`).join("") : `<tr><td colspan="5"><div class="empty-note">Пока нет профилей.</div></td></tr>`}
+          </tbody></table></div>
+        </div>
+      </section>` : ""}
 
-          <div class="card">
-            <div class="card-block-head">
-              <h2>ИИ (Gemini)</h2>
-              <p class="panel-subtitle">Ключ хранится в Supabase и кэшируется локально.</p>
-            </div>
-            <div class="form-group">
-              <label for="ai-api-key">API ключ Gemini</label>
-              <input id="ai-api-key" type="text" class="task-answer-input" style="max-width:100%;-webkit-text-security:disc" placeholder="AIza..." autocomplete="off" spellcheck="false" autocapitalize="off" data-lpignore="true" data-1p-ignore="true" name="gemini_api_token">
-            </div>
+      ${activeTab==="settings" ? `
+      <section class="teacher-tab-panel">
+        <div class="teacher-two-col">
+          <div class="card"><div class="card-block-head"><h2>ИИ (Gemini)</h2><p class="panel-subtitle">Ключ хранится в Supabase и кэшируется локально.</p></div>
+            <div class="form-group"><label for="ai-api-key">API ключ Gemini</label><input id="ai-api-key" type="text" class="task-answer-input" style="max-width:100%;-webkit-text-security:disc" placeholder="AIza..." autocomplete="off" spellcheck="false" autocapitalize="off" data-lpignore="true" data-1p-ignore="true" name="gemini_api_token"></div>
             <label class="check-row"><input type="checkbox" id="ai-enabled"> <span>Включить ИИ</span></label>
-            <div class="sidebar-actions" style="gap:8px;display:flex;flex-wrap:wrap">
-              <button class="button button-primary" type="button" id="btn-save-ai">Сохранить настройки ИИ</button>
-            </div>
-            <p id="ai-save-note" class="form-note"></p>
+            <div class="sidebar-actions"><button class="button button-primary button-wide" type="button" id="btn-save-ai">Сохранить настройки ИИ</button></div><p id="ai-save-note" class="form-note"></p>
+          </div>
+          <div class="card"><div class="card-block-head"><h2>Система</h2><p class="panel-subtitle">Служебные действия.</p></div>
+            <div class="form-note" style="margin-bottom:12px">Статус: ${isUsingCloud() ? "Supabase подключён" : "Локальный режим"}.</div>
+            ${staffActor.role === "admin" ? `<button class="button button-danger button-wide" type="button" id="clear-local-btn">Очистить локальные данные</button>` : `<div class="empty-note">Служебные действия доступны администратору.</div>`}
           </div>
         </div>
+        ${staffActor.role === "admin" ? `
+        <div class="card"><div class="card-block-head"><h2>Учителя</h2><p class="panel-subtitle">Учителя входят по логину и паролю.</p></div>
+          <div class="teacher-two-col"><div>
+            <div class="form-group"><label for="new-teacher-name">Имя учителя</label><input id="new-teacher-name" class="task-answer-input" style="max-width:100%" placeholder="Иванова М.А."></div>
+            <div class="form-group"><label for="new-teacher-login">Логин</label><input id="new-teacher-login" class="task-answer-input" style="max-width:100%" placeholder="teacher1" autocomplete="off"></div>
+            <div class="form-group"><label for="new-teacher-password">Пароль</label><input id="new-teacher-password" type="text" class="task-answer-input" style="max-width:100%;-webkit-text-security:disc" placeholder="Пароль учителя" autocomplete="off" spellcheck="false" autocapitalize="off" data-lpignore="true" data-1p-ignore="true" name="teacher_new_secret"></div>
+            <div class="sidebar-actions"><button class="button button-primary button-wide" type="button" id="btn-create-teacher">Добавить учителя</button></div>
+          </div><div class="active-codes-list">${teachers.length ? teachers.map((t)=>`<div class="code-item-row"><span class="code-student">${escapeHtml(t.name)} · <code>${escapeHtml(t.login)}</code></span><button class="button button-ghost button-compact" type="button" data-delete-teacher="${escapeHtml(t.id)}">Удалить</button></div>`).join("") : '<div class="empty-note">Учителя не назначены.</div>'}</div></div>
+        </div>` : ""}
+      </section>` : ""}
+    </div>`;
 
-        <div class="teacher-content">
-          <div class="card">
-            <div class="results-header">
-              <div>
-                <h2>Ведомость результатов</h2>
-                <p class="panel-subtitle">Всего записей: ${sortedResults.length}</p>
-              </div>
-              <div class="results-header-actions">
-                <button class="button button-primary" type="button" id="download-csv-btn">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>
-                  <span>Скачать CSV</span>
-                </button>
-              </div>
-            </div>
-
-            <div class="table-responsive">
-              ${sortedResults.length
-      ? `
-                <table class="table-results">
-                  <thead>
-                    <tr>
-                      <th class="col-student">Ученик (Имя)</th>
-                      <th class="col-class">Класс</th>
-                      <th class="col-code">ID</th>
-                      <th class="col-event">Событие</th>
-                      <th class="col-date">Дата</th>
-                      <th class="col-time">Время</th>
-                      <th class="col-score">Баллы</th>
-                      <th class="col-answers">Ответы по заданиям</th>
-                      <th class="col-exits">Выходы</th>
-                      <th class="col-status">Статус</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    ${sortedResults
-        .map(
-          (res) => `
-                      <tr>
-                        <td class="col-student"><b>${escapeHtml(res.studentName || res.fullName || "—")}</b></td>
-                        <td class="col-class">${escapeHtml(res.className || "—")}</td>
-                        <td class="col-code"><code>${escapeHtml(res.code)}</code></td>
-                        <td class="col-event">${res.eventCode ? `<div><b>${escapeHtml(res.eventTitle || "Событие")}</b><div class="muted small">${escapeHtml(res.eventCode)}</div></div>` : '<span class="muted">Тренировка</span>'}</td>
-                        <td class="col-date">${escapeHtml(new Date(res.finishedAt).toLocaleString("ru-RU"))}</td>
-                        <td class="col-time">${formatDuration(res.durationSeconds)}</td>
-                        <td class="col-score score-cell">${res.score} / ${(res.answers||[]).length || 8}</td>
-                        <td class="col-answers answers-cell">
-                          ${(res.answers || [])
-              .map((a) => `№${a.number}: «${escapeHtml(a.answer || "—")}» ${a.correct ? "✓" : "✗"}`)
-              .join(" · ")}
-                        </td>
-                        <td class="col-exits"><span style="color:${res.tabSwitches > 0 ? "var(--danger-text)" : "inherit"};font-weight:700">${res.mode === "practice" ? "—" : res.tabSwitches}</span></td>
-                        <td class="col-status">
-                          <span class="status-badge ${res.status.includes("Принудительно") ? "forced" : "completed"}">
-                            ${escapeHtml(res.status)}
-                          </span>
-                        </td>
-                      </tr>`
-        )
-        .join("")}
-                  </tbody>
-                </table>`
-      : '<div class="empty-state">Результатов пока нет.</div>'
-    }
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  `;
-
-  // Обработчики панели учителя
   $("#teacher-home")?.addEventListener("click", () => showView("login-view"));
-  $("#teacher-logout")?.addEventListener("click", () => {
-    clearStaffSession();
-    staffActor = null;
-    showView("login-view");
-  });
-
-  $("#btn-create-profile")?.addEventListener("click", async () => {
-    const name = $("#new-profile-name").value.trim();
-    const className = $("#new-profile-class").value.trim();
-    const note = $("#created-profile-note");
-    try {
-      const profile = await registerProfile({ name, className });
-      $("#new-profile-name").value = "";
-      $("#new-profile-class").value = "";
-      if (note) {
-        note.textContent = `Профиль создан: ${profile.name} — ID ${profile.code} (6 цифр).`;
-        note.classList.remove("hidden");
-      }
-      modal(`<h2>Профиль создан</h2><p><b>${escapeHtml(profile.name)}</b></p><p>ID профиля: <code style="font-size:20px;font-weight:700">${escapeHtml(profile.code)}</code></p><div class="modal-actions"><button class="button button-primary" type="button" id="modal-ok">ОК</button></div>`);
-      $("#modal-ok")?.addEventListener("click", clearModal);
-    } catch (err) { alert(err.message || "Не удалось создать профиль."); }
-  });
-
-  $("#btn-create-event")?.addEventListener("click", async () => {
-    const title = $("#event-title").value.trim();
-    try {
-      const ev = await createEvent({ title, owner: staffActor.name });
-      window.__selectedEventCode = ev.code;
-      await renderTeacher();
-    } catch (err) { alert(err.message || "Не удалось создать событие."); }
-  });
-  $("#event-select")?.addEventListener("change", async (e) => {
-    window.__selectedEventCode = e.target.value;
-    await renderTeacher();
-  });
-
-  if (staffActor.role === "admin") {
-    $("#btn-create-teacher")?.addEventListener("click", async () => {
-      const name = $("#new-teacher-name").value.trim();
-      const login = $("#new-teacher-login").value.trim();
-      const password = $("#new-teacher-password").value.trim();
-      try {
-        await createTeacher({ name, login, password });
-        await renderTeacher();
-      } catch (err) {
-        alert(err.message || "Не удалось добавить учителя.");
-      }
-    });
-    document.querySelectorAll("[data-delete-teacher]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const id = btn.getAttribute("data-delete-teacher");
-        if (!id) return;
-        if (!confirm("Удалить этого учителя?")) return;
-        await deleteTeacher(id);
-        await renderTeacher();
-      });
-    });
-    $("#clear-local-btn")?.addEventListener("click", () => {
-      modal(`
-        <div class="modal-header">
-          <div class="modal-icon modal-icon-danger" aria-hidden="true">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-          </div>
-          <div>
-            <h2>Очистить данные?</h2>
-            <p>Будут удалены локальные коды, результаты и учителя на этом устройстве. Действие нельзя отменить.</p>
-          </div>
-        </div>
-        <div class="modal-actions">
-          <button class="button button-ghost" type="button" id="cancel-clear">Отмена</button>
-          <button class="button button-danger" type="button" id="confirm-clear">Очистить</button>
-        </div>
-      `);
-      $("#cancel-clear").addEventListener("click", clearModal);
-      $("#confirm-clear").addEventListener("click", async () => {
-        await clearLocalData();
-        clearModal();
-        clearStaffSession();
-        staffActor = null;
-        showView("login-view");
-      });
-    });
-  }
-
-  $("#btn-create-named-codes")?.addEventListener("click", async () => {
-    const rawNames = $("#students-names").value;
-    const defaultCls = $("#students-class").value.trim() || "9А";
-    const names = rawNames.split("\n").map((s) => s.trim()).filter(Boolean);
-    const ev = selectedEvent;
-    if (!ev) { alert("Сначала выберите событие/тест."); return; }
-    if (names.length === 0) { alert("Введите хотя бы одно имя ученика."); return; }
-    const btn = $("#btn-create-named-codes");
-    if (btn) btn.disabled = true;
-    try {
-      const created = await createStudentCodes(names, defaultCls, ev);
-      $("#students-names").value = "";
-      await renderTeacher();
-      const list = created.map((c) => `<div><code>${escapeHtml(c.code)}</code> — ${escapeHtml(c.studentName)}</div>`).join("");
-      modal(`
-        <h2>ID учеников созданы</h2>
-        <p><b>${escapeHtml(ev.title)}</b> (${escapeHtml(ev.code)})</p>
-        <div style="margin:12px 0;max-height:240px;overflow:auto">${list || "—"}</div>
-        <div class="modal-actions"><button class="button button-primary" type="button" id="modal-ok">ОК</button></div>
-      `);
-      $("#modal-ok").addEventListener("click", clearModal);
-    } catch (err) {
-      alert(err.message || "Не удалось создать ID");
-    } finally {
-      if (btn) btn.disabled = false;
-    }
-  });
-
-  $("#copy-active-codes")?.addEventListener("click", async () => {
-    const active = activeCodes;
-    if (!active.length) {
-      alert("Нет активных ID.");
-      return;
-    }
-    const text = active
-      .map((item) => `${item.code} — ${item.studentName || "Ученик"} (${item.className || "9А"})`)
-      .join("\n");
-
-    try {
-      await navigator.clipboard.writeText(text);
-      alert(`Скопировано: ${active.length}`);
-    } catch {
-      modal(`
-        <div class="modal-header">
-          <div class="modal-icon" aria-hidden="true">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-          </div>
-          <div>
-            <h2>Список активных кодов</h2>
-            <p>Скопируйте коды вручную.</p>
-          </div>
-        </div>
-        <textarea class="student-input-textarea" style="min-height:160px" readonly>${escapeHtml(text)}</textarea>
-        <div class="modal-actions">
-          <button class="button button-primary" type="button" id="close-copy">Закрыть</button>
-        </div>
-      `);
-      $("#close-copy").addEventListener("click", clearModal);
-    }
-  });
-
-  // Custom test builder handlers
-  $("#btn-create-test")?.addEventListener("click", async () => {
-    const title = $("#event-title").value.trim() || "Новый тест";
-    try {
-      const code = makeTestCode();
-      const test = await saveCustomTest({
-        code, title, owner: staffActor.name, active: true,
-        questions: Array.from({ length: 5 }, (_, i) => ({ number: i+1, title: `Вопрос ${i+1}`, prompt: "", answer: "", answerType: "text" })),
-      }, { draft: true });
-      window.__selectedEventCode = test.code;
-      await renderTeacher();
-    } catch (err) { alert(err.message || "Не удалось создать тест."); }
-  });
-
-  $("#btn-create-quick-topic")?.addEventListener("click", async () => {
-    const nums = Array.from(document.querySelectorAll(".quick-topic-num:checked")).map((x) => Number(x.value)).filter(Boolean);
-    if (nums.length < 1 || nums.length > 2) { alert("Выберите 1 или 2 номера ОГЭ."); return; }
-    const countPer = Math.min(5, Math.max(1, Number($("#quick-topic-count")?.value || 3)));
-    const titleBase = $("#event-title").value.trim() || `Пятиминутка №${nums.join(", №")}`;
-    try {
-      const questions = createMixedPractice(nums, countPer);
-      const code = makeTestCode();
-      const test = await saveCustomTest({
-        code, title: titleBase, owner: staffActor.name, active: true, questions,
-      });
-      window.__selectedEventCode = test.code;
-      await renderTeacher();
-      modal(`<h2>Пятиминутка создана</h2><p><b>${escapeHtml(test.title)}</b></p><p>ID: <code style="font-size:20px;font-weight:700">${escapeHtml(test.code)}</code></p><div class="modal-actions"><button class="button button-primary" type="button" id="modal-ok">ОК</button></div>`);
-      $("#modal-ok")?.addEventListener("click", clearModal);
-    } catch (err) { alert(err.message || "Не удалось создать пятиминутку."); }
-  });
-
-  $("#btn-add-question")?.addEventListener("click", async () => {
-    if (!selectedCustomTest) return;
-    if (selectedCustomTest.questions.length >= 15) { alert("Максимум 15 вопросов."); return; }
-    const q = collectTestQuestionsFromDom();
-    q.push({ number: q.length + 1, title: `Вопрос ${q.length + 1}`, prompt: "", answer: "", answerType: "text" });
-    await saveCustomTest({ ...selectedCustomTest, questions: q, title: $("#test-title-input")?.value?.trim() || selectedCustomTest.title }, { draft: true });
-    await renderTeacher();
-  });
-
-  document.querySelectorAll("[data-remove-q]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      if (!selectedCustomTest) return;
-      const idx = Number(btn.getAttribute("data-remove-q"));
-      let q = collectTestQuestionsFromDom();
-      if (q.length <= 5) { alert("Минимум 5 вопросов."); return; }
-      q.splice(idx, 1);
-      q = q.map((item, i) => ({ ...item, number: i + 1 }));
-      await saveCustomTest({ ...selectedCustomTest, questions: q, title: $("#test-title-input")?.value?.trim() || selectedCustomTest.title }, { draft: true });
-      await renderTeacher();
-    });
-  });
-
-  $("#btn-save-test")?.addEventListener("click", async () => {
-    if (!selectedCustomTest) return;
-    const note = $("#test-save-note");
-    try {
-      const questions = collectTestQuestionsFromDom();
-      const title = $("#test-title-input")?.value?.trim() || selectedCustomTest.title;
-      if (questions.some((q) => !q.prompt.trim() || !q.answer.trim())) throw new Error("Заполните текст и ответ для каждого вопроса.");
-      await saveCustomTest({ ...selectedCustomTest, title, questions });
-      if (note) note.textContent = "Тест сохранён.";
-      await renderTeacher();
-    } catch (err) { if (note) note.textContent = err.message || "Ошибка сохранения."; else alert(err.message); }
-  });
-
-  $("#btn-delete-test")?.addEventListener("click", async () => {
-    if (!selectedCustomTest) return;
-    if (!confirm("Удалить этот тест?")) return;
-    await deleteCustomTest(selectedCustomTest.code);
-    window.__selectedEventCode = "";
-    await renderTeacher();
-  });
-
-  $("#btn-ai-generate")?.addEventListener("click", async () => {
-    if (!selectedCustomTest) return;
-    const note = $("#test-save-note");
-    const btn = $("#btn-ai-generate");
-    const prev = btn?.textContent;
-    if (btn) { btn.disabled = true; btn.textContent = "Генерация..."; }
-    try {
-      const title = $("#test-title-input")?.value?.trim() || selectedCustomTest.title;
-      const count = Math.min(15, Math.max(5, selectedCustomTest.questions.length || 5));
-      const questions = await generateAiQuestions({ title: `ОГЭ: ${title}`, count, topic: title });
-      await saveCustomTest({ ...selectedCustomTest, title, questions });
-      if (note) note.textContent = "Вопросы сгенерированы ИИ.";
-      await renderTeacher();
-    } catch (err) {
-      if (note) note.textContent = err.message || "Ошибка ИИ.";
-    } finally {
-      if (btn) { btn.disabled = false; btn.textContent = prev || "Сгенерировать с ИИ"; }
-    }
-  });
-
-  // AI config
-  try {
-    const aiCfg = await getAiConfig();
-    const aiKey = $("#ai-api-key");
-    const aiEnabled = $("#ai-enabled");
-    if (aiKey) aiKey.value = aiCfg.apiKey || "";
-    if (aiEnabled) aiEnabled.checked = !!aiCfg.enabled;
-  } catch {}
-  $("#btn-save-ai")?.addEventListener("click", async () => {
-    const n = $("#ai-save-note");
-    const btn = $("#btn-save-ai");
-    if (btn) btn.disabled = true;
-    try {
-      await saveAiConfig({ apiKey: $("#ai-api-key")?.value?.trim() || "", enabled: !!$("#ai-enabled")?.checked });
-      if (n) n.textContent = "Настройки ИИ сохранены (Supabase + локально).";
-    } catch (err) {
-      if (n) n.textContent = err.message || "Не удалось сохранить настройки ИИ.";
-    } finally {
-      if (btn) btn.disabled = false;
-    }
-  });
-
+  $("#teacher-logout")?.addEventListener("click", () => { clearStaffSession(); staffActor = null; showView("login-view"); });
+  document.querySelectorAll("[data-teacher-tab]").forEach((btn) => btn.addEventListener("click", async () => { window.__teacherTab = btn.getAttribute("data-teacher-tab"); await renderTeacher(); }));
+  $("#event-select")?.addEventListener("change", async (e) => { window.__selectedEventCode = e.target.value; await renderTeacher(); });
   $("#download-csv-btn")?.addEventListener("click", () => downloadCsv(sortedResults));
+  $("#copy-journal-btn")?.addEventListener("click", async () => {
+    const rows = sortedResults.map((r) => { const total = Number(r.total)||(r.answers||[]).length||8; const g=getOgeGrade(Number(r.score)||0,total); return [r.studentName||"",r.className||"",r.code||"",r.eventTitle||r.eventCode||"Тренировка",`${r.score}/${total}`,g.label,r.mode==="practice"?"—":(r.tabSwitches||0),r.status||""].join("\t"); });
+    const textOut = ["ФИО\tКласс\tID\tРабота\tБаллы\tОценка ОГЭ\tУходы\tСтатус", ...rows].join("\n");
+    try { await navigator.clipboard.writeText(textOut); alert(`Скопировано строк: ${rows.length}`); } catch { alert("Не удалось скопировать."); }
+  });
+  $("#btn-create-event")?.addEventListener("click", async () => { const title=$("#event-title").value.trim(); try { const ev=await createEvent({title,owner:staffActor.name}); window.__selectedEventCode=ev.code; await renderTeacher(); } catch(err){ alert(err.message||"Не удалось создать событие."); } });
+  $("#btn-create-test")?.addEventListener("click", async () => { const title=$("#event-title").value.trim()||"Новый тест"; try { const code=makeTestCode(); const test=await saveCustomTest({code,title,owner:staffActor.name,active:true,questions:Array.from({length:5},(_,i)=>({number:i+1,title:`Вопрос ${i+1}`,prompt:"",answer:"",answerType:"text"}))},{draft:true}); window.__selectedEventCode=test.code; await renderTeacher(); } catch(err){ alert(err.message||"Не удалось создать тест."); } });
+  $("#btn-create-quick-topic")?.addEventListener("click", async () => { const nums=Array.from(document.querySelectorAll(".quick-topic-num:checked")).map((x)=>Number(x.value)).filter(Boolean); if(nums.length<1||nums.length>2){alert("Выберите 1 или 2 номера ОГЭ.");return;} const countPer=Math.min(5,Math.max(1,Number($("#quick-topic-count")?.value||3))); const titleBase=$("#quick-title")?.value.trim()||$("#event-title")?.value.trim()||`Пятиминутка №${nums.join(", №")}`; try { const questions=createMixedPractice(nums,countPer); const code=makeTestCode(); const test=await saveCustomTest({code,title:titleBase,owner:staffActor.name,active:true,questions}); window.__selectedEventCode=test.code; await renderTeacher(); modal(`<h2>Пятиминутка создана</h2><p><b>${escapeHtml(test.title)}</b></p><p>ID: <code style="font-size:20px;font-weight:700">${escapeHtml(test.code)}</code></p><div class="modal-actions"><button class="button button-primary" type="button" id="modal-ok">ОК</button></div>`); $("#modal-ok")?.addEventListener("click",clearModal); } catch(err){ alert(err.message||"Не удалось создать пятиминутку."); } });
+  $("#copy-event-code")?.addEventListener("click", async () => { const code=selectedEvent?.code; if(!code) return; try{ await navigator.clipboard.writeText(code); alert(`Скопировано: ${code}`);}catch{} });
+  $("#toggle-event-active")?.addEventListener("click", async () => {
+    if(!selectedEvent) return;
+    try {
+      if (String(selectedEvent.code).startsWith("TST-")) {
+        await saveCustomTest({ ...selectedEvent, active: selectedEvent.active === false }, { draft: true });
+      } else {
+        await setEventActive(selectedEvent.code, selectedEvent.active === false);
+      }
+      await renderTeacher();
+    } catch (err) { alert(err.message || "Не удалось изменить статус."); }
+  });
+  $("#btn-add-question")?.addEventListener("click", async () => { if(!selectedCustomTest) return; if(selectedCustomTest.questions.length>=15){alert("Максимум 15 вопросов.");return;} const q=collectTestQuestionsFromDom(); q.push({number:q.length+1,title:`Вопрос ${q.length+1}`,prompt:"",answer:"",answerType:"text"}); await saveCustomTest({...selectedCustomTest,questions:q,title:$("#test-title-input")?.value?.trim()||selectedCustomTest.title},{draft:true}); await renderTeacher(); });
+  document.querySelectorAll("[data-remove-q]").forEach((btn) => btn.addEventListener("click", async () => { if(!selectedCustomTest) return; const idx=Number(btn.getAttribute("data-remove-q")); let q=collectTestQuestionsFromDom(); if(q.length<=5){alert("Минимум 5 вопросов.");return;} q.splice(idx,1); q=q.map((item,i)=>({...item,number:i+1})); await saveCustomTest({...selectedCustomTest,questions:q,title:$("#test-title-input")?.value?.trim()||selectedCustomTest.title},{draft:true}); await renderTeacher(); }));
+  $("#btn-save-test")?.addEventListener("click", async () => { if(!selectedCustomTest) return; const note=$("#test-save-note"); try { const questions=collectTestQuestionsFromDom(); const title=$("#test-title-input")?.value?.trim()||selectedCustomTest.title; if(questions.some((q)=>!q.prompt.trim()||!q.answer.trim())) throw new Error("Заполните текст и ответ для каждого вопроса."); await saveCustomTest({...selectedCustomTest,title,questions}); if(note) note.textContent="Тест сохранён."; await renderTeacher(); } catch(err){ if(note) note.textContent=err.message||"Ошибка сохранения."; else alert(err.message); } });
+  $("#btn-delete-test")?.addEventListener("click", async () => { if(!selectedCustomTest) return; if(!confirm("Удалить этот тест?")) return; await deleteCustomTest(selectedCustomTest.code); window.__selectedEventCode=""; await renderTeacher(); });
+  $("#btn-ai-generate")?.addEventListener("click", async () => { if(!selectedCustomTest) return; const note=$("#test-save-note"); const btn=$("#btn-ai-generate"); const prev=btn?.textContent; if(btn){btn.disabled=true;btn.textContent="Генерация...";} try { const title=$("#test-title-input")?.value?.trim()||selectedCustomTest.title; const count=Math.min(15,Math.max(5,selectedCustomTest.questions.length||5)); const questions=await generateAiQuestions({title:`ОГЭ: ${title}`,count,topic:title}); await saveCustomTest({...selectedCustomTest,title,questions}); if(note) note.textContent="Вопросы сгенерированы ИИ."; await renderTeacher(); } catch(err){ if(note) note.textContent=err.message||"Ошибка ИИ."; } finally { if(btn){btn.disabled=false;btn.textContent=prev||"Сгенерировать с ИИ";} } });
+  $("#btn-create-profile")?.addEventListener("click", async () => { const name=$("#new-profile-name").value.trim(); const className=$("#new-profile-class").value.trim(); const note=$("#created-profile-note"); try { const profile=await registerProfile({name,className}); $("#new-profile-name").value=""; $("#new-profile-class").value=""; if(note){note.textContent=`Профиль создан: ${profile.name} — ID ${profile.code} (6 цифр).`; note.classList.remove("hidden");} modal(`<h2>Профиль создан</h2><p><b>${escapeHtml(profile.name)}</b></p><p>ID профиля: <code style="font-size:20px;font-weight:700">${escapeHtml(profile.code)}</code></p><div class="modal-actions"><button class="button button-primary" type="button" id="modal-ok">ОК</button></div>`); $("#modal-ok")?.addEventListener("click",clearModal); } catch(err){ alert(err.message||"Не удалось создать профиль."); } });
+  document.querySelectorAll("[data-reset-profile]").forEach((btn) => btn.addEventListener("click", async () => { const code = btn.getAttribute("data-reset-profile"); if(!code || !confirm(`Сбросить все результаты ученика ${code}?`)) return; try { await resetProfileResults(code); await renderTeacher(); } catch(err){ alert(err.message||"Не удалось сбросить результаты."); } }));
+  document.querySelectorAll("[data-delete-profile]").forEach((btn) => btn.addEventListener("click", async () => { const code = btn.getAttribute("data-delete-profile"); if(!code || !confirm(`Удалить профиль ${code}? Это действие нельзя отменить.`)) return; try { await deleteProfile(code); await renderTeacher(); } catch(err){ alert(err.message||"Не удалось удалить профиль."); } }));
+  $("#btn-create-named-codes")?.addEventListener("click", async () => { const rawNames=$("#students-names").value; const defaultCls=$("#students-class").value.trim()||"9А"; const names=rawNames.split("\n").map((s)=>s.trim()).filter(Boolean); const ev=selectedEvent; if(!ev){alert("Сначала выберите событие/тест.");return;} if(!names.length){alert("Введите хотя бы одно имя ученика.");return;} const btn=$("#btn-create-named-codes"); if(btn) btn.disabled=true; try { const created=await createStudentCodes(names,defaultCls,ev); $("#students-names").value=""; await renderTeacher(); const list=created.map((c)=>`<div><code>${escapeHtml(c.code)}</code> — ${escapeHtml(c.studentName)}</div>`).join(""); modal(`<h2>ID учеников созданы</h2><p><b>${escapeHtml(ev.title)}</b> (${escapeHtml(ev.code)})</p><div style="margin:12px 0;max-height:240px;overflow:auto">${list||"—"}</div><div class="modal-actions"><button class="button button-primary" type="button" id="modal-ok">ОК</button></div>`); $("#modal-ok").addEventListener("click",clearModal); } catch(err){ alert(err.message||"Не удалось создать ID"); } finally { if(btn) btn.disabled=false; } });
+  $("#copy-active-codes")?.addEventListener("click", async () => { if(!activeCodes.length){alert("Нет активных ID.");return;} const textCodes=activeCodes.map((item)=>`${item.code} — ${item.studentName||"Ученик"} (${item.className||"9А"})`).join("\n"); try{ await navigator.clipboard.writeText(textCodes); alert(`Скопировано: ${activeCodes.length}`);}catch{ modal(`<h2>Активные коды</h2><textarea class="student-input-textarea" style="min-height:160px" readonly>${escapeHtml(textCodes)}</textarea><div class="modal-actions"><button class="button button-primary" type="button" id="close-copy">Закрыть</button></div>`); $("#close-copy").addEventListener("click",clearModal); } });
+  try { const aiCfg=await getAiConfig(); const aiKey=$("#ai-api-key"); const aiEnabled=$("#ai-enabled"); if(aiKey) aiKey.value=aiCfg.apiKey||""; if(aiEnabled) aiEnabled.checked=!!aiCfg.enabled; } catch {}
+  $("#btn-save-ai")?.addEventListener("click", async () => { const n=$("#ai-save-note"); const btn=$("#btn-save-ai"); if(btn) btn.disabled=true; try { await saveAiConfig({ apiKey: $("#ai-api-key")?.value?.trim() || "", enabled: !!$("#ai-enabled")?.checked }); if(n) n.textContent="Настройки ИИ сохранены (Supabase + локально)."; } catch(err){ if(n) n.textContent=err.message||"Не удалось сохранить настройки ИИ."; } finally { if(btn) btn.disabled=false; } });
+  if (staffActor.role === "admin") {
+    $("#btn-create-teacher")?.addEventListener("click", async () => { const name=$("#new-teacher-name").value.trim(); const login=$("#new-teacher-login").value.trim(); const password=$("#new-teacher-password").value.trim(); try { await createTeacher({name,login,password}); await renderTeacher(); } catch(err){ alert(err.message||"Не удалось добавить учителя."); } });
+    document.querySelectorAll("[data-delete-teacher]").forEach((btn) => btn.addEventListener("click", async () => { const id=btn.getAttribute("data-delete-teacher"); if(!id||!confirm("Удалить этого учителя?")) return; await deleteTeacher(id); await renderTeacher(); }));
+    $("#clear-local-btn")?.addEventListener("click", () => { modal(`<h2>Очистить локальные данные?</h2><p>Будут удалены локальные коды, результаты и кэш на этом устройстве.</p><div class="modal-actions"><button class="button button-ghost" type="button" id="cancel-clear">Отмена</button><button class="button button-danger" type="button" id="confirm-clear">Очистить</button></div>`); $("#cancel-clear").addEventListener("click",clearModal); $("#confirm-clear").addEventListener("click", async () => { await clearLocalData(); clearModal(); clearStaffSession(); staffActor=null; showView("login-view"); }); });
+  }
   } catch (err) {
     console.error("renderTeacher error", err);
     $("#teacher-view").innerHTML = `<div class="card" style="margin:24px"><h2>Ошибка панели учителя</h2><p class="form-error" style="display:block">${escapeHtml(err?.message || String(err))}</p><button class="button button-primary" id="teacher-back-error">На главную</button></div>`;

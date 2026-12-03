@@ -889,6 +889,40 @@ export async function getProfiles() {
   return [...map.values()].sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), "ru"));
 }
 
+export async function deleteProfile(code) {
+  const normalizedCode = String(code || "").trim().toUpperCase();
+  if (!isProfileCode(normalizedCode)) throw new Error("Неверный ID профиля.");
+  const sb = await initSupabase();
+  const rows = await getCodesRaw(sb);
+  const row = rows.find((r) => String(r.code || "").toUpperCase() === normalizedCode && isProfileRow(r));
+  if (!row) throw new Error("Профиль не найден.");
+  if (sb) {
+    try { await sb.from("access_codes").delete().eq("code", normalizedCode).eq("class_name", PROFILE_MARK); } catch {}
+    try { await sb.from("access_codes").delete().eq("code", normalizedCode).eq("session_id", PROFILE_MARK); } catch {}
+  }
+  const localCodes = readLocal(KEYS.codes, []).filter((r) => !(String(r.code || "").toUpperCase() === normalizedCode && (isProfileRow(r))));
+  writeLocal(KEYS.codes, localCodes);
+  const localProfiles = readLocal(KEYS.profile, null);
+  if (localProfiles && String(localProfiles.code || "").toUpperCase() === normalizedCode) localStorage.removeItem(KEYS.profile);
+  return { ok: true };
+}
+
+export async function resetProfileResults(code) {
+  const normalizedCode = String(code || "").trim().toUpperCase();
+  if (!isProfileCode(normalizedCode)) throw new Error("Неверный ID профиля.");
+  const sb = await initSupabase();
+  if (sb) {
+    try { await sb.from("exam_results").delete().or(`code.eq.${normalizedCode},profile_code.eq.${normalizedCode}`); } catch {}
+  }
+  const local = readLocal(KEYS.results, []).filter((r) => {
+    const c = String(r?.code || "").toUpperCase();
+    const pc = String(r?.profileCode || r?.profile_code || "").toUpperCase();
+    return c !== normalizedCode && pc !== normalizedCode;
+  });
+  writeLocal(KEYS.results, local);
+  return { ok: true };
+}
+
 export async function loginProfile({ code }) {
   const normalizedCode = String(code || "").trim().toUpperCase();
   if (!isProfileCode(normalizedCode)) throw new Error("ID профиля должен состоять из 6 цифр.");
