@@ -1,7 +1,6 @@
 const pick = (items) => items[Math.floor(Math.random() * items.length)];
 const int = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
 const shuffled = (items) => [...items].sort(() => Math.random() - 0.5);
-const lettersRu = "АБВГДЕЖИКЛМНОПРСТУФХЦЧШЭЮЯ";
 
 function subscriptBase(n) {
   const map = { "2": "₂", "8": "₈", "10": "₁₀", "16": "₁₆" };
@@ -21,30 +20,48 @@ function escapeHtmlPrompt(str) {
 }
 
 // ---------- Task 1 ----------
+const WORDS_BY_LENGTH = {
+  3: ["кот", "дом", "лес", "мяч", "сок", "шар", "нос", "рот", "суп", "рис"],
+  4: ["река", "снег", "лист", "мост", "стол", "хлеб", "парк", "утро", "путь", "кран"],
+  5: ["книга", "школа", "город", "лимон", "берег", "ветер", "кабан", "песок", "птица", "трава"],
+  6: ["яблоко", "голубь", "малина", "курица", "огурец", "персик", "камень", "фонарь", "печать", "ландыш"],
+  7: ["капуста", "груша", "самовар", "комната", "учебник", "тетрадь", "лампада", "морковь", "солнце", "автобус"],
+  8: ["черника", "ежевика", "клубника", "ромашка", "учитель", "карандаш", "воробей", "самолёт", "картина", "телефон"],
+  9: ["апельсин", "календарь", "компьютер", "блокнотик", "мандарин", "крокодил", "настолье", "пластилин", "скворечник", "черёмуха"],
+  10: ["смородина", "фломастер", "велосипед", "фотоаппарат", "настольник", "радиоприём", "телескопик", "шоколадка", "картонная", "подсолнух"],
+  11: ["клубничный", "абрикосовый", "пластиковый", "рисовальная", "персиковый", "лимонадный", "карандашик", "библиотека", "настольный", "акварельный"],
+};
+
 function generateTask1() {
-  const heroesPool = [
-    "Алёша", "Борис", "Витя", "Гриша", "Денис", "Егор", "Женя", "Иван",
-    "Кирилл", "Лёва", "Миша", "Никита", "Олег", "Паша", "Рома", "Саша",
-    "Тимур", "Федя", "Юра", "Яша"
-  ];
-  const count = 8;
-  const heroes = shuffled(heroesPool).slice(0, count);
-  const removed = pick(heroes.slice(0, count - 1));
-  const removedChars = removed.length + 2; // name + ", "
+  const availableLengths = Object.keys(WORDS_BY_LENGTH).map(Number).sort((a, b) => a - b);
+  const count = int(7, 8);
+  const chosenLengths = shuffled(availableLengths).slice(0, count).sort((a, b) => a - b);
+  const words = chosenLengths.map((len) => pick(WORDS_BY_LENGTH[len]));
+
+  const displayWords = shuffled(words);
+  const removed = pick(words);
+  const removedChars = removed.length + 2; // слово + ", "
   const bytesSaved = removedChars * 2; // Unicode 16 bit = 2 bytes
   const bitsSaved = bytesSaved * 8;
   const askBits = Math.random() < 0.5;
   const savedText = askBits ? `${bitsSaved} бит` : `${bytesSaved} байт`;
-  const textList = heroes.join(", ");
+  const textList = displayWords.join(", ");
+
+  const hintStep1 = askBits
+    ? `1) Переведи биты в байты: ${bitsSaved} бит / 8 = ${bytesSaved} байт.`
+    : `1) Возьми разницу в байтах: ${bytesSaved} байт.`;
+  const hint = `${hintStep1}<br>2) В Unicode каждый символ = 2 байта, значит удалили ${bytesSaved} / 2 = ${removedChars} символов.<br>3) Из них 2 символа — запятая и пробел, значит в слове ${removedChars} − 2 = ${removed.length} букв. Найди в списке слово этой длины (оно единственное).`;
+
   return {
     number: 1,
     title: "Кодирование текстовой информации",
-    prompt: `В кодировке Unicode каждый символ кодируется 16 битами.<br>Ученица написала текст (в нём нет лишних пробелов):<br><br>«Ученики моего класса: ${escapeHtmlPrompt(textList)}».<br><br>Ученица удалила из списка имя одного ученика, а также лишние запятую и пробел — два пробела не должны идти подряд.<br>При этом размер нового предложения в данной кодировке оказался на <b>${savedText}</b> меньше, чем размер исходного предложения. Напишите в ответе имя удалённого ученика.`,
+    prompt: `В кодировке Unicode каждый символ кодируется 16 битами.<br>Ученица написала текст (в нём нет лишних пробелов):<br><br>«Слова: ${escapeHtmlPrompt(textList)}».<br><br>Ученица удалила из списка одно слово, а также лишние запятую и пробел — два пробела не должны идти подряд.<br>При этом размер нового предложения в данной кодировке оказался на <b>${savedText}</b> меньше, чем размер исходного предложения. Напишите в ответе удалённое слово.`,
     answer: removed,
     answerType: "text",
-    hint: "1) Переведи «сэкономленное» в байты: 1 байт = 8 бит, в Unicode 1 символ = 2 байта (16 бит).<br>2) Подели байты на 2 — получишь, сколько символов удалили.<br>3) Из этого числа вычти 2 символа (запятая и пробел) — останется длина имени.",
+    hint,
   };
 }
+
 
 // ---------- Task 2 ----------
 function generateTask2() {
@@ -83,12 +100,18 @@ function generateTask2() {
   const wordArr = Array.from({ length: wordLen }, () => pick(letters).l);
   const codeByL = Object.fromEntries(letters.map((x) => [x.l, x.c]));
   const encoded = wordArr.map((l) => codeByL[l]).join("");
-  const table = `<div class="table-scroll"><table class="data-table"><thead><tr>${letters.map((x) => `<th>${x.l}</th>`).join("")}</tr></thead><tbody><tr>${letters.map((x) => `<td><code>${x.c}</code></td>`).join("")}</tr></tbody></table></div>`;
+
+  const table = `<table class="code-table"><thead><tr>${letters
+    .map((x) => `<th>${escapeHtmlPrompt(x.l)}</th>`)
+    .join("")}</tr></thead><tbody><tr>${letters
+    .map((x) => `<td>${escapeHtmlPrompt(x.c)}</td>`)
+    .join("")}</tr></tbody></table>`;
   const displayEncoded = encoded.split("").join(" ");
+
   return {
     number: 2,
     title: "Декодирование сообщения",
-    prompt: `От разведчика была получена радиограмма:<br><code class="sequence">${displayEncoded}</code><br><br>В этой радиограмме содержится последовательность букв, в которой встречаются только буквы из таблицы. Разделители букв были утрачены.<br>${table}<br>Расшифруйте радиограмму. Запишите в ответе расшифрованную последовательность букв.`,
+    prompt: `От разведчика была получена радиограмма:<br><div class="cipher-box">${escapeHtmlPrompt(displayEncoded)}</div><br>В этой радиограмме содержится последовательность букв, в которой встречаются только буквы из таблицы. Разделители букв были утрачены.<br>${table}<br>Расшифруйте радиограмму. Запишите в ответе расшифрованную последовательность букв.`,
     answer: wordArr.join(""),
     answerType: "text",
     hint: "1) Иди по сигналу слева направо и подбирай код из таблицы, который совпадает с началом оставшейся строки.<br>2) Когда нашёл букву — запиши её и убери использованные символы.<br>3) Повторяй, пока строка не закончится. Проверь, что каждая буква есть в таблице.",
@@ -113,6 +136,7 @@ function generateTask3() {
         prompt: `Напишите наименьшее натуральное число <i>x</i>, для которого ложно высказывание:<br><code>(x &gt; ${A}) ИЛИ НЕ ((x &lt; ${B}) И (x &gt; ${C}))</code>.`,
         answer: String(ans),
         answerType: "number",
+        hint: "1) «Ложно» для ИЛИ значит: обе части ложны.<br>2) Первая часть ложна, когда x ≤ " + A + ". Вторая «НЕ(...)» ложна, когда скобка истинна.<br>3) Скобка истинна, когда x < " + B + " И x > " + C + ". Найди наименьшее натуральное x, подходящее всем условиям.",
       };
     }
   }
@@ -151,7 +175,6 @@ function generateTask4() {
   for (let attempt = 0; attempt < 300; attempt += 1) {
     const g = Array.from({ length: 5 }, () => Array(5).fill(null));
     for (let i = 0; i < 5; i += 1) g[i][i] = 0;
-    // ensure connectivity
     for (let i = 1; i < 5; i += 1) {
       const p = int(0, i - 1);
       const w = int(1, 8);
@@ -170,10 +193,11 @@ function generateTask4() {
     const table = `<div class="table-scroll"><table class="data-table"><thead><tr><th></th>${names.map((n) => `<th>${n}</th>`).join("")}</tr></thead><tbody>${names.map((r, i) => `<tr><th>${r}</th>${names.map((_, j) => `<td>${g[i][j] == null ? "" : g[i][j]}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
     return {
       number: 4,
-      title: "Кратчайший путь",
+      title: "Кратчайший путь в графе",
       prompt: `Между населёнными пунктами A, B, C, D, E построены дороги, протяжённость которых (в километрах) приведена в таблице.<br>${table}<br>Определите длину кратчайшего пути между пунктами A и E. Передвигаться можно только по дорогам, протяжённость которых указана в таблице. Каждый пункт можно посетить только один раз.`,
       answer: String(ans),
       answerType: "number",
+      hint: "1) Выпиши все возможные пути из A в E, двигаясь только по указанным дорогам.<br>2) Для каждого пути сложи длины дорог.<br>3) Выбери путь с наименьшей суммой.",
     };
   }
   throw new Error("Task4 generation failed");
@@ -197,12 +221,10 @@ function generateTask6() {
     const ans = Math.max(...candidates);
     const condPy = useOr ? `(s > A) or (t > ${Tconst})` : `(s < A) and (t < ${Tconst})`;
     const condPas = useOr ? `(s > A) or (t > ${Tconst})` : `(s < A) and (t < ${Tconst})`;
-    const condCpp = useOr ? `(s > A || t > ${Tconst})` : `(s < A && t < ${Tconst})`;
     const condAlg = useOr ? `(s > A) или (t > ${Tconst})` : `(s < A) и (t < ${Tconst})`;
     const pairsText = pairs.map(([s, t]) => `(${s}, ${t})`).join("; ");
     const code =
-`<div class="code-table" style="margin-bottom:12px"><span><b>Алгоритмический</b></span><span><b>Паскаль</b></span><span><b>Python</b></span></div>
-<pre class="python-code">алг
+`<pre class="python-code">алг
 нач
   цел s, t, A
   ввод s
@@ -239,7 +261,6 @@ else:
       hint: "1) Определи условие: при каком сравнении с A программа печатает YES/NO.<br>2) Для каждой пары (s,t) выясни, при каких A будет NO.<br>3) Подбери наибольшее целое A, чтобы NO получилось ровно нужное число раз.",
     };
   }
-  // fallback
   return {
     number: 6,
     title: "Условный оператор",
@@ -259,7 +280,7 @@ else:
 // ---------- Task 7 ----------
 function generateTask7() {
   const protocol = pick(["https", "http", "ftp"]);
-  const hostBase = pick(["school", "exam", "info", "oge", "study", "smile", "test"]);
+  const hostBase = pick(["school", "exam", "info", "oge", "study", "test"]);
   const tld = pick(["ru", "org", "edu"]);
   const server = `${hostBase}.${tld}`;
   const fileName = pick(["task", "data", "index", "result", "file", "work"]);
@@ -369,10 +390,10 @@ export const TASK_META = {
   6: { number: 6, label: "№6 — Условный оператор" },
   7: { number: 7, label: "№7 — Адрес в Интернете" },
   8: { number: 8, label: "№8 — Поисковые запросы" },
-  10:{ number: 10, label:"№10 — Системы счисления" },
+  10: { number: 10, label: "№10 — Системы счисления" },
 };
 
-const factoryByNumber = {
+export const factoryByNumber = {
   1: generateTask1,
   2: generateTask2,
   3: generateTask3,

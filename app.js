@@ -1,4 +1,4 @@
-import { createExam, createTopicPractice, createMixedPractice, TASK_META, ANSWER_COLUMNS, normalizeAnswer, isAnswerCorrect } from "./generators.js?v=20261128c";
+import { createExam, createTopicPractice, createMixedPractice, TASK_META, ANSWER_COLUMNS, normalizeAnswer, isAnswerCorrect } from "./generators.js?v=20261128d";
 import {
   getActiveCodes,
   createStudentCodes,
@@ -42,7 +42,7 @@ import {
   askGeminiJson,
   generateAiQuestions,
   gradeAnswersWithAi,
-} from "./storage.js?v=20261128c";
+} from "./storage.js?v=20261128d";
 
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => Array.from(document.querySelectorAll(selector));
@@ -769,19 +769,24 @@ function showResult(result) {
           const q = (result.questions || []).find((x) => Number(x.number) === Number(item.number)) || {};
           const hint = q.hint || item.hint || "";
           const correctAnswer = q.answer ?? item.correctAnswer ?? "";
-          const prompt = q.prompt || q.title || item.title || "";
+          const prompt = q.prompt || item.prompt || "";
+          const taskNo = Number(q.sourceTask || item.sourceTask || item.number);
+          const baseTitle = String(q.title || item.title || `Задание ${taskNo}`).replace(/\s*\(№\d+\)\s*$/, "").trim();
+          const displayTitle = `Вопрос ${item.number} • Задание ОГЭ №${taskNo}: ${baseTitle}`;
           return `
           <div class="review-row ${item.correct ? "correct" : "wrong"}">
             <div class="review-row-main-wrap">
-              <span class="review-row-main"><span class="review-num">№${item.number}</span><b>${escapeHtml(item.title || q.title || "")}</b></span>
-              <span class="review-status-tag">${item.correct ? "<span>Верно</span>" : "<span>Неверно</span>"}</span>
+              <div class="review-row-main">
+                <div class="review-title">${escapeHtml(displayTitle)}</div>
+              </div>
+              <span class="status-badge ${item.correct ? "is-correct" : "is-wrong"}">${item.correct ? "Верно" : "Неверно"}</span>
             </div>
             ${!item.correct ? `
               <div class="review-detail">
-                ${prompt ? `<div><span class="muted">Условие:</span><div style="margin-top:4px">${prompt}</div></div>` : ""}
-                <div><span class="muted">Ваш ответ:</span> <b>${escapeHtml(item.answer || "—")}</b></div>
-                <div><span class="muted">Правильный ответ:</span> <b>${escapeHtml(String(correctAnswer || "—"))}</b></div>
-                ${hint ? `<div class="review-hint"><span class="muted">Как нужно было решать:</span><div>${hint}</div></div>` : ""}
+                ${prompt ? `<div class="review-prompt"><div class="review-label">Условие</div><div class="review-prompt-body">${prompt}</div></div>` : ""}
+                <div class="review-answer review-answer-user"><span class="review-label">Ваш ответ</span><span class="review-value">${escapeHtml(item.answer || "—")}</span></div>
+                <div class="review-answer review-answer-correct"><span class="review-label">Правильный ответ</span><span class="review-value">${escapeHtml(String(correctAnswer || "—"))}</span></div>
+                ${hint ? `<div class="review-hint"><div class="review-hint-head">💡 Как нужно было решать</div><div class="review-hint-body">${hint}</div></div>` : ""}
               </div>` : ""}
           </div>`;
         }).join("")}
