@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>LSPD Center — первичная настройка</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="bg" aria-hidden="true">
+    <div class="orb orb-1"></div>
+    <div class="orb orb-2"></div>
+    <div class="orb orb-3"></div>
+    <div class="noise"></div>
+  </div>
+
+  <section class="screen auth-screen">
+    <div class="auth-center">
+      <div class="brand-row">
+        <div class="badge-lspd">LSPD</div>
+        <div class="brand-text">Center <em>· первичная настройка</em></div>
+      </div>
+      <div class="glass card auth-card pop-in">
+        <div id="setupState" style="display:grid;gap:14px"><p class="muted" style="text-align:center">Проверяем состояние системы…</p></div>
+      </div>
+    </div>
+  </section>
+
+  <div id="toastRoot" class="toast-root"></div>
+
+  <script type="module">
+    import { firebaseConfig } from "./firebase-config.js";
+    const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+    function toast(msg, type = "") {
+      const root = document.getElementById("toastRoot");
+      const el = document.createElement("div");
+      el.className = "toast " + type;
+      el.textContent = msg;
+      root.appendChild(el);
+      setTimeout(() => el.remove(), 3500);
+    }
+
+    /* Серверный шлюз /api/db — на домене Vercel относительный путь, с других хостов — абсолютный */
+    const vercelBase = String(firebaseConfig?.vercelApiBase || "").trim().replace(/\/+$/, "");
+    const DB_URL = (location.origin === vercelBase ? "" : vercelBase) + "/api/db";
+
+    /* Анонимная сессия Firebase поддерживается сервером: клиент хранит токены */
+    const AUTH_KEY = "lspd_auth_v1";
+    const loadAuth = () => { try { return JSON.parse(localStorage.getItem(AUTH_KEY) || "null") || null; } catch { return null; } };
+    const saveAuth = a => { try { a ? localStorage.setItem(AUTH_KEY, JSON.stringify(a)) : localStorage.removeItem(AUTH_KEY); } catch { } };
+
+    /* Вызов серверного шлюза /api/db (таймаут 8с, до 2 ретраев) */
+    async function dbCall(body) {
+      let last = null;
+      for (let i = 0; i <= 2; i++) {
+        try {
+          const resp = await Promise.race([
+            fetch(DB_URL, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...body, auth: loadAuth() }) }),
+            new Promise((_, rej) => setTimeout(() => rej(new Error("Сервер долго отвечает. Проверьте соединение.")), 8000)),
+          ]);
+          const json = await resp.json().catch(() => ({ ok: false, message: "Некорректный ответ сервера" }));
+          if (json.auth) saveAuth(json.auth);
+          if (!json.ok) throw new Error(json.message || "Ошибка сервера");
+          return json.data;
+        } catch (e) {
+          last = e;
+          if (i < 2) { await new Promise(r => setTimeout(r, 700)); continue; }
+        }
+      }
+      throw last;
+    }
+
+    function showForm() {
+      document.getElementById("setupState").innerHTML = `
+        <h1 class="grad-text" style="font-size:22px;text-align:center">Создание аккаунта разработчика</h1>
+        <p class="muted" style="text-align:center">Доступно, только пока в системе нет ни одного аккаунта.</p>
+        <form id="setupForm" style="display:grid;gap:14px" autocomplete="off">
+          <label class="field"><span>Логин</span><input id="sLogin" type="text" placeholder="например, dev" required></label>
+          <label class="field"><span>Пароль (мин. 6 символов)</span><input id="sPass" type="password" placeholder="••••••••" required></label>
+          <label class="field"><span>Имя (IC)</span><input id="sName" type="text" placeholder="Иван Петров" required></label>
+          <label class="field"><span>Звание</span><input id="sRank" type="text" value="Developer" required></label>
+          <button class="btn btn-primary btn-block shine" type="submit">Создать аккаунт →</button>
+          <div id="sErr" class="form-error" hidden></div>
+        </form>`;
+      document.getElementById("setupForm").onsubmit = async e => {
+        e.preventDefault();
+        const err = document.getElementById("sErr");
+        err.hidden = true;
+        const btn = e.target.querySelector('button[type="submit"]');
+        btn.disabled = true;
+        btn.textContent = "⏳ Создание...";
+        try {
+          const login = document.getElementById("sLogin").value.trim();
+          const pass = document.getElementById("sPass").value.trim();
+          const name = document.getElementById("sName").value.trim();
+          const rank = document.getElementById("sRank").value.trim() || "Developer";
+          if (pass.length < 6) throw new Error("Пароль минимум 6 символов.");
+          if (!name) throw new Error("Укажите имя.");
+          await dbCall({ op: "registerDev", login, pass, name, rank });
+          document.getElementById("setupState").innerHTML = `
+            <h1 class="grad-text" style="font-size:22px;text-align:center">Готово ✅</h1>
+            <p class="muted" style="text-align:center">Аккаунт разработчика создан. Теперь войдите на главной странице сайта с этим логином и паролем.</p>`;
+          toast("Аккаунт разработчика создан", "ok");
+        } catch (ex) {
+          err.hidden = false;
+          err.textContent = ex?.message || "Не удалось создать аккаунт.";
+        }
+        btn.disabled = false;
+        btn.textContent = "Создать аккаунт →";
+      };
+    }
+
+    (async () => {
+      try {
+        const st = await dbCall({ op: "setupStatus" });
+        if (st.done) {
+          document.getElementById("setupState").innerHTML = `
+            <h1 class="grad-text" style="font-size:22px;text-align:center">Инициализация уже выполнена</h1>
+            <p class="muted" style="text-align:center">Аккаунт разработчика существует. Актуальные аккаунты создаёт разработчик в панели управления.</p>`;
+          return;
+        }
+        showForm();
+      } catch (ex) {
+        document.getElementById("setupState").innerHTML =
+          `<p class="form-error" style="text-align:center">${esc(ex?.message || "Система недоступна. Попробуйте позже.")}</p>`;
+      }
+    })();
+  </script>
+</body>
+</html>
