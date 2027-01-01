@@ -1,0 +1,460 @@
+"use strict";
+
+/* ============ LSPD Center — публичная главная страница (Evolve RP) ============ */
+/* Без авторизации. На главной ДВА независимых направления приёма:
+     • 📄 Контрактная служба  — форма contract_form/current → заявки contract_apps
+     • 🎓 Полицейская Академия — форма academy_form/current  → заявки academy_apps
+   Список полей и статус приёма (Открыт / Закрыт) задаёт руководство в /ptd,
+   поэтому обе формы меняются без правки кода. Антиспам у каждой формы свой:
+   honeypot, контрольный вопрос, кулдаун 10 минут и блокировка дублей (на сервере).
+   Проверка статуса ищет заявку сразу по обоим направлениям. */
+
+import { appConfig } from "./config.js";
+import { buildContractBB, copyToClipboard } from "./bbcode.js";
+
+const vercelBase = String(appConfig?.vercelApiBase || "").trim().replace(/\/+$/, "");
+const onVercel = typeof location !== "undefined" && location.origin === vercelBase;
+const apiBase = () => onVercel ? "" : vercelBase;
+const DB_URL = apiBase() + "/api/db";
+
+const sleepMs = ms => new Promise(r => setTimeout(r, ms));
+
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmt = ts => ts ? new Date(ts).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", year: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—";
+
+// Отпечаток браузера для rate limit (стабильный, не персональный)
+const FP_KEY = "lspd_acad_fp_v1";
+function browserFp() {
+  try {
+    let v = localStorage.getItem(FP_KEY);
+    if (!v) {
+      v = (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36));
+      localStorage.setItem(FP_KEY, v);
+    }
+    return v;
+  } catch { return ""; }
+}
+
+/* Локальный (браузерный) кулдаун между заявками — отдельный для каждого
+   направления. Первая линия rate limit; авторитетная проверка — на сервере
+   (таблица rate_limits: направление + хэш IP/отпечатка браузера). */
+const APPLY_COOLDOWN_MS = 10 * 60 * 1000; // те же 10 минут, что и на сервере
+const cooldownKey = kind => `lspd_apply_at_v1_${kind}`;
+const markApplied = kind => { try { localStorage.setItem(cooldownKey(kind), String(Date.now())); } catch { } };
+const lastApplyLeft = kind => {
+  try {
+    const at = +localStorage.getItem(cooldownKey(kind)) || 0;
+    return at > 0 ? APPLY_COOLDOWN_MS - (Date.now() - at) : 0;
+  } catch { return 0; }
+};
+
+async function dbCall(body, { timeout = 12000, retries = 1 } = {}) {
+  let last = null;
+  for (let i = 0; i <= retries; i++) {
+    try {
+      const resp = await Promise.race([
+        fetch(DB_URL, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ ...body }),
+        }),
+        new Promise((_, rej) => setTimeout(() =>
+          rej(Object.assign(new Error("Сервер долго отвечает. Проверьте соединение."), { code: "deadline-exceeded" })), timeout)),
+      ]);
+      if ([502, 503, 504].includes(resp.status) && i < retries) { await sleepMs(700); continue; }
+      const json = await resp.json().catch(() => ({ ok: false, message: "Некорректный ответ сервера" }));
+      if (!json.ok) throw Object.assign(new Error(json.message || "Ошибка сервера"), { code: json.code || "internal" });
+      return json.data;
+    } catch (e) {
+      last = e;
+      if (e instanceof TypeError && i < retries) { await sleepMs(700); continue; }
+      throw e;
+    }
+  }
+  throw last;
+}
+
+/* ---------- Тосты ---------- */
+function toast(msg, type = "") {
+  const root = document.getElementById("toastRoot");
+  if (!root) return;
+  const el = document.createElement("div");
+  el.className = "toast " + type;
+  el.textContent = msg;
+  root.appendChild(el);
+  setTimeout(() => { el.classList.add("out"); setTimeout(() => el.remove(), 320); }, 3600);
+}
+
+/* ---------- Блёстки (как в кабинете) ---------- */
+function initSparkles() {
+  const box = document.getElementById("sparkles");
+  if (!box) return;
+  const n = window.innerWidth < 760 ? 12 : 22;
+  let html = "";
+  for (let i = 0; i < n; i++) {
+    const size = (2 + Math.random() * 3).toFixed(1);
+    html += `<span class="spark" style="left:${(Math.random() * 100).toFixed(2)}%;top:${(Math.random() * 100).toFixed(2)}%;width:${size}px;height:${size}px;animation-duration:${(3 + Math.random() * 5).toFixed(2)}s;animation-delay:${(Math.random() * 6).toFixed(2)}s"></span>`;
+  }
+  box.innerHTML = html;
+}
+
+/* ============================================================
+   Карточка направления: форма, антиспам и отправка
+   ============================================================ */
+const NICK_RE = /^[A-Za-zА-Яа-яЁё]{2,20}_[A-Za-zА-Яа-яЁё]{2,20}$/;
+const SCREEN_HOSTS = ["imgur.com", "yapx.ru", "ibb.co", "prnt.sc", "prntscr.com"];
+
+const SECTION_TITLES = {
+  1: "I. Контактная информация",
+  2: "II. Персональная информация",
+  3: "III. ООС Информация",
+  4: "IV. Соглашение и подпись",
+};
+
+function fieldHtml(f) {
+  const req = f.required ? " *" : "";
+  const need = f.required ? "required" : "";
+  const ph = esc(f.placeholder || "");
+  const head = `<span>${esc(f.label)}${req}</span>`;
+  const sys = f.system ? ` data-sys="${esc(f.system)}"` : "";
+  if (f.type === "number")
+    return `<label class="field">${head}<input type="number" inputmode="numeric" data-fid="${esc(f.id)}"${sys} placeholder="${ph}" ${need}></label>`;
+  if (f.type === "select")
+    return `<label class="field">${head}<select data-fid="${esc(f.id)}"${sys} ${need}>
+        <option value="">— выберите —</option>
+        ${(f.options || []).map(o => `<option value="${esc(o)}">${esc(o)}</option>`).join("")}
+      </select></label>`;
+  if (f.type === "screenshot")
+    return `<label class="field">${head}<input type="url" data-fid="${esc(f.id)}"${sys} placeholder="${ph || "https://imgur.com/…"}" ${need}></label>`;
+  return `<label class="field">${head}<input type="text" data-fid="${esc(f.id)}"${sys} placeholder="${ph}" maxlength="1000" ${need}></label>`;
+}
+
+/* Поля формы с заголовками секций (I–IV у контракта) */
+function fieldsHtml(fields) {
+  const out = [];
+  let current = null;
+  for (const f of fields || []) {
+    const sec = Number(f.section) || 0;
+    if (sec && sec !== current) {
+      current = sec;
+      out.push(`<div class="form-section"><span class="form-section-title">${esc(SECTION_TITLES[sec] || `Секция ${sec}`)}</span></div>`);
+    }
+    out.push(fieldHtml(f));
+  }
+  return out.join("");
+}
+
+/* Сегодняшняя дата в формате дд.мм.гг */
+function todayShort() {
+  const d = new Date();
+  const p = n => String(n).padStart(2, "0");
+  return `${p(d.getDate())}.${p(d.getMonth() + 1)}.${String(d.getFullYear()).slice(-2)}`;
+}
+
+/* Клиентская валидация (сервер повторно проверяет по актуальной форме) */
+function validateAnswers(form, answers) {
+  for (const f of form.fields) {
+    const v = answers[f.id];
+    if (f.type === "number") {
+      const empty = v === "" || v === null || v === undefined;
+      if (empty || !Number.isFinite(Number(v))) {
+        if (f.required) return `Заполните поле «${f.label}».`;
+        continue;
+      }
+      if (f.system === "level" && (v < 1 || v > 1000)) return "Укажите игровой уровень от 1 до 1000.";
+      continue;
+    }
+    const s = String(v ?? "").trim();
+    if (!s) { if (f.required) return `Заполните поле «${f.label}».`; continue; }
+    if (f.system === "nick" && !NICK_RE.test(s)) return "Никнейм должен быть формата «Имя_Фамилия».";
+    if (f.type === "screenshot") {
+      let u = null;
+      try { u = new URL(s); } catch { return `«${f.label}»: вставьте ссылку вида https://…`; }
+      if (u.protocol !== "https:") return `«${f.label}»: ссылка должна начинаться с https://`;
+      const h = u.hostname.toLowerCase();
+      if (!SCREEN_HOSTS.some(host => h === host || h.endsWith("." + host)))
+        return `«${f.label}»: загрузите скриншот на imgur.com или yapx.ru`;
+    }
+    if (f.type === "select" && !(f.options || []).includes(s)) return `«${f.label}»: выберите вариант из списка.`;
+  }
+  return "";
+}
+
+/* Одна карточка = одно направление. Разметка карточек одинаковая,
+   отличается только data-kind — поэтому логика общая. */
+function setupCard(root) {
+  const kind = root.dataset.kind;
+  const role = name => root.querySelector(`[data-role="${name}"]`);
+  const ui = {
+    badge: role("badge"), desc: role("desc"), closed: role("closed"), openBtn: role("openBtn"),
+    form: role("form"), fields: role("fields"), hp: role("hp"),
+    capLabel: role("captchaLabel"), capInput: role("captcha"), capRefresh: role("captchaRefresh"),
+    submit: role("submit"), clear: role("clear"), error: role("error"), result: role("result"),
+  };
+  const state = { form: null, captcha: null, wanted: false }; // wanted = пользователь раскрыл форму
+
+  const showErr = msg => { if (ui.error) { ui.error.hidden = false; ui.error.textContent = msg; } toast(msg, "bad"); };
+  const hideErr = () => { if (ui.error) { ui.error.hidden = true; ui.error.textContent = ""; } };
+
+  /* Контрольный вопрос грузим только когда он реально нужен (форма раскрыта) */
+  async function loadCaptcha() {
+    if (!state.wanted) return;
+    if (ui.capLabel) ui.capLabel.textContent = "Загрузка вопроса…";
+    if (ui.capInput) ui.capInput.value = "";
+    try {
+      state.captcha = await dbCall({ op: "academyCaptcha" }, { timeout: 9000, retries: 2 });
+      if (ui.capLabel)
+        ui.capLabel.textContent = `Контрольный вопрос: сколько будет ${state.captcha.a} + ${state.captcha.b}? *`;
+    } catch {
+      state.captcha = null;
+      if (ui.capLabel) ui.capLabel.textContent = "Не удалось загрузить вопрос — нажмите ⟳";
+    }
+  }
+
+  /* Отрисовка состояния: бейдж ОТКРЫТА/ЗАКРЫТА, плашка, кнопка, поля */
+  function paint() {
+    const form = state.form;
+    if (!form) return;
+    const open = form.open !== false;
+    if (ui.desc && form.description) ui.desc.textContent = form.description;
+    if (ui.badge) {
+      ui.badge.textContent = open ? "● ОТКРЫТА" : "● ЗАКРЫТА";
+      ui.badge.className = `chip st ${open ? "st-open" : "st-closed"}`;
+    }
+    if (ui.closed) ui.closed.classList.toggle("hidden", open);
+    if (!open) { // приём закрыт: только плашка, без кнопки и формы
+      ui.form?.classList.add("hidden");
+      ui.openBtn?.classList.add("hidden");
+      return;
+    }
+    if (ui.fields) ui.fields.innerHTML = fieldsHtml(form.fields);
+    ui.openBtn?.classList.toggle("hidden", state.wanted);
+    ui.form?.classList.toggle("hidden", !state.wanted);
+    if (state.wanted) autofillDate();
+  }
+
+  /* Дата заполнения — автоподстановка текущей даты */
+  function autofillDate() {
+    root.querySelectorAll('[data-sys="date"]').forEach(el => {
+      if (!el.value) el.value = todayShort();
+    });
+  }
+
+  async function openForm() {
+    if (!state.form || state.form.open === false) return;
+    state.wanted = true;
+    paint();
+    await loadCaptcha();
+    ui.fields?.querySelector("input, select")?.focus();
+  }
+
+  function collectAnswers() {
+    const out = {};
+    for (const f of state.form?.fields || []) {
+      const el = root.querySelector(`[data-role="fields"] [data-fid="${f.id}"]`);
+      if (!el) continue;
+      out[f.id] = f.type === "number" ? (el.value === "" ? "" : Number(el.value)) : el.value.trim();
+    }
+    return out;
+  }
+
+  function showResult(res) {
+    const box = ui.result;
+    if (!box) return;
+    box.classList.remove("hidden");
+    box.innerHTML = `<b>Заявление отправлено ✅</b>
+      <span>Направление: <b>${esc(res.kindLabel || state.form?.kindLabel || "")}</b>. Игрок <b>${esc(res.nick)}</b> — заявка принята на рассмотрение.</span>
+      <span class="code">${esc(res.code)}</span>
+      <span class="muted">Сохраните код заявки. Статус можно проверить ниже по никнейму — он обновится сразу после решения руководства PTD.</span>
+      <button class="btn btn-sm" type="button" data-role="again">Отправить ещё одну заявку</button>`;
+    const again = box.querySelector('[data-role="again"]');
+    if (again) again.onclick = async () => {
+      box.classList.add("hidden");
+      ui.form?.reset();
+      hideErr();
+      state.captcha = null;
+      state.wanted = true;
+      paint();
+      await loadCaptcha();
+      ui.form?.classList.remove("hidden");
+      ui.openBtn?.classList.add("hidden");
+    };
+    const sf = document.getElementById("sf_nick");
+    if (sf) sf.value = res.nick;
+  }
+
+  async function submit(e) {
+    e.preventDefault();
+    hideErr();
+    const form = state.form;
+    if (!form) return showErr("Форма ещё не загружена — обновите страницу.");
+    if (form.open === false) return showErr("Приём заявлений по этому направлению приостановлен.");
+
+    const answers = collectAnswers();
+    const bad = validateAnswers(form, answers);
+    if (bad) return showErr(bad);
+
+    const websiteUrl = ui.hp?.value.trim() ?? ""; // honeypot
+    const value = ui.capInput?.value.trim() ?? "";
+    if (!state.captcha) return showErr("Контрольный вопрос не загружен — нажмите ⟳ и попробуйте снова.");
+    if (value === "") return showErr("Ответьте на контрольный вопрос.");
+
+    const leftMs = lastApplyLeft(kind);
+    if (leftMs > 0)
+      return showErr(`Заявку можно отправлять не чаще раза в 10 минут. Повторите через ${Math.ceil(leftMs / 60000)} мин.`);
+
+    const original = ui.submit.innerHTML;
+    ui.submit.disabled = true;
+    ui.submit.innerHTML = "⏳ Отправка...";
+    try {
+      const c = state.captcha;
+      const res = await dbCall({
+        op: "academyApply",
+        data: {
+          kind,
+          answers,
+          websiteUrl,
+          fp: browserFp(),
+          captcha: { a: c.a, b: c.b, issuedAt: c.issuedAt, mac: c.mac, answer: +value },
+        },
+      }, { timeout: 15000, retries: 0 });
+      markApplied(kind);
+      state.wanted = false;
+      ui.form.classList.add("hidden");
+      ui.openBtn?.classList.add("hidden");
+      if (res?.submitted === false) { // сработал honeypot — молчаливый «успех»
+        toast("Заявление отправлено", "ok");
+        return;
+      }
+      showResult(res);
+      toast("Заявление отправлено!", "ok");
+    } catch (ex) {
+      showErr(ex?.message || "Не удалось отправить заявление.");
+      if (["captcha-wrong", "captcha-invalid", "captcha-expired"].includes(ex?.code)) loadCaptcha();
+      if (ex?.code === "recruitment-closed") loadForms(); // приём закрыли только что
+    }
+    ui.submit.disabled = false;
+    ui.submit.innerHTML = original;
+  }
+
+  if (ui.openBtn) ui.openBtn.onclick = openForm;
+  if (ui.capRefresh) ui.capRefresh.onclick = loadCaptcha;
+  if (ui.clear) ui.clear.onclick = async () => {
+    ui.form?.reset();
+    hideErr();
+    state.captcha = null;
+    autofillDate();
+    await loadCaptcha();
+  };
+  if (ui.form) ui.form.onsubmit = submit;
+
+  return {
+    root,
+    kind,
+    setForm(form) { state.form = form; paint(); },
+    isOpen: () => !!state.form && state.form.open !== false,
+  };
+}
+
+/* ============================================================
+   Загрузка обеих форм + статусы в шапке героя
+   ============================================================ */
+let cards = [];
+const cardByKind = k => cards.find(c => c.kind === k);
+
+function updateStats(forms) {
+  const set = (id, form) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    if (!form) { el.textContent = "—"; return; }
+    const open = form.open !== false;
+    el.textContent = open ? "Открыта" : "Закрыта";
+    el.style.color = open ? "var(--ok)" : "var(--bad)";
+  };
+  set("statContract", forms.contract);
+  set("statAcademy", forms.academy);
+}
+
+async function loadForms() {
+  try {
+    const res = await dbCall({ op: "academyFormGet" }, { timeout: 9000, retries: 2 });
+    // Сервер отдаёт обе формы (forms); форма Академии продублирована в form — совместимость
+    const forms = res?.forms || (res?.form ? { academy: res.form } : {});
+    for (const key of Object.keys(forms)) cardByKind(key)?.setForm(forms[key]);
+    updateStats(forms);
+  } catch (ex) {
+    console.error("Формы заявлений:", ex?.code || ex?.message || ex);
+    cards.forEach(c => {
+      const d = c.root.querySelector('[data-role="desc"]');
+      if (d) d.textContent = "Не удалось загрузить данные формы — обновите страницу позже.";
+    });
+  }
+}
+
+/* ============================================================
+   Проверка статуса по никнейму (ищет заявку в обоих направлениях)
+   ============================================================ */
+const ST_CLASS = { pending: "pending", approved: "approved", rejected: "rejected" };
+const KIND_CLASS = { academy: "kind-academy", contract: "kind-contract" };
+const KIND_ICON = { academy: "🎓", contract: "📄" };
+
+function appStatusHtml(a, idx) {
+  const canBB = a.kind === "contract" && a.answers && Object.keys(a.answers).length;
+  return `
+    <div class="status-app">
+      <div class="status-row">
+        <span class="chip kind ${KIND_CLASS[a.kind] || "neutral"}">${KIND_ICON[a.kind] || "📄"} ${esc(a.kindFullRu || a.kindRu || "Заявка")}</span>
+        <b>${esc(a.nick)}</b>
+        <span class="chip ${ST_CLASS[a.status] || "neutral"}">● ${esc(a.statusRu || a.status)}</span>
+      </div>
+      <span class="muted" style="font-size:12.5px">
+        Подана: ${fmt(a.createdAt)}${a.reviewedAt ? ` · Решение: ${fmt(a.reviewedAt)}` : ""}${a.reviewedBy ? ` · Проверил: ${esc(a.reviewedBy)}` : ""}
+      </span>
+      ${a.comment ? `<div class="comment"><b>Комментарий проверяющего:</b><br>${esc(a.comment)}</div>` : ""}
+      ${a.status === "pending" ? `<span class="hint">Заявка ещё рассматривается. Проверьте статус позже — решение появится здесь.</span>` : ""}
+      ${canBB ? `<div class="fb-toolbar" style="margin-top:4px">
+        <button class="btn btn-sm" type="button" data-bb="${idx}">📋 Скопировать BB-код для форума</button>
+      </div>` : ""}
+    </div>`;
+}
+
+function initStatusCheck() {
+  const btn = document.getElementById("sf_check");
+  const input = document.getElementById("sf_nick");
+  const box = document.getElementById("sf_result");
+  if (!btn || !input || !box) return;
+
+  const run = async () => {
+    const nick = input.value.trim();
+    if (!NICK_RE.test(nick)) { toast("Введите никнейм в формате «Имя_Фамилия»", "bad"); return; }
+    btn.disabled = true;
+    btn.textContent = "⏳ Проверка...";
+    try {
+      const st = await dbCall({ op: "academyStatus", nick }, { timeout: 9000, retries: 0 });
+      const apps = Array.isArray(st?.apps) && st.apps.length ? st.apps : [st];
+      box.classList.remove("hidden");
+      box.innerHTML = apps.map((a, i) => appStatusHtml(a, i)).join("");
+      // Кнопка «Скопировать BB-код» для заявки на контрактную службу
+      box.querySelectorAll("[data-bb]").forEach(btn => btn.onclick = async () => {
+        const app = apps[Number(btn.dataset.bb)];
+        if (!app) return;
+        const ok = await copyToClipboard(buildContractBB(app));
+        toast(ok ? "BB-код скопирован — вставьте его на форум" : "Не удалось скопировать. Разрешите доступ к буферу.", ok ? "ok" : "bad");
+      });
+    } catch (ex) {
+      box.classList.remove("hidden");
+      box.innerHTML = `<span class="form-error">${esc(ex?.message || "Заявка не найдена.")}</span>`;
+    }
+    btn.disabled = false;
+    btn.textContent = "Проверить статус";
+  };
+  btn.onclick = run;
+  input.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); run(); } });
+}
+
+/* ---------- Инициализация ---------- */
+initSparkles();
+cards = [...document.querySelectorAll(".land-app[data-kind]")].map(setupCard);
+initStatusCheck();
+loadForms();
+
